@@ -109,5 +109,6 @@ data class CareerDraft(
     val leadership: Boolean = false,
     val garMajority: Boolean = false,
     val startYear: Int = -22,
-    val corporation: Incorporation? = null
+    val corporation: Incorporation? = null,
+    val privateStartCashCents: Long? = null
 )

@@ -39,8 +39,44 @@ object CareerEngine {
     val selectableAffiliations: List<FactionId> = FactionId.entries.filter { it != FactionId.GAR }
     fun politicalAffiliation(faction: FactionId): FactionId = ProcurementPolicy.bloc(faction)
 
+    const val MAX_START_CASH_CENTS = 100_000_000_000L
+
+    fun startCashCents(draft: CareerDraft, sandbox: Boolean): Long =
+        draft.privateStartCashCents ?: if (draft.leadership || sandbox) 1_000_000_000L else 6_000_000L
+
+    fun contributionCents(charter: Incorporation, shares: Int): Long? {
+        if (charter.capitalCents !in 10_000L..MAX_START_CASH_CENTS ||
+            charter.capitalCents % ISSUED_SHARES != 0L || shares !in 0..ISSUED_SHARES) return null
+        return charter.capitalCents / ISSUED_SHARES * shares
+    }
+
+    private fun money(cents: Long): String =
+        java.text.NumberFormat.getNumberInstance(Locale.GERMANY).apply {
+            maximumFractionDigits = 2
+        }.format(java.math.BigDecimal.valueOf(cents, 2)) + " Cr"
+
+    fun founderFundingError(charter: Incorporation, contacts: List<Contact>, playerCashCredits: Double): String? {
+        founderAllocationError(charter)?.let { return it }
+        for (founder in charter.founders) {
+            val due = contributionCents(charter, founder.shares) ?: return "Bitte ein gültiges Gründungskapital eingeben."
+            val contact = contacts.firstOrNull { it.id == founder.personId }
+            val isPlayer = founder.personId == PLAYER_ID
+            if (!isPlayer && contact == null) return "Ein Mitgründer fehlt im engsten Kreis."
+            val available = if (isPlayer) playerCashCredits else contact!!.cashCents / 100.0
+            if (!available.isFinite() || available < 0.0) return "Das Startguthaben ist ungültig."
+            if (due / 100.0 > available) {
+                val availableCents = (available * 100).coerceIn(0.0, Long.MAX_VALUE.toDouble()).toLong()
+                val name = if (isPlayer) "Deine Einlage" else "Einlage von ${contact!!.profile.name}"
+                return "$name: ${money(due)} nötig, ${money(availableCents)} verfügbar, ${money((due - availableCents).coerceAtLeast(0L))} fehlen. Passe Kapital, Anteile oder Startguthaben an."
+            }
+        }
+        return null
+    }
+
     fun start(draft: CareerDraft, sandbox: Boolean, seed: Long): SimulationState {
         val player = draft.player
+        val initialCash = startCashCents(draft, sandbox)
+        require(initialCash in 0L..MAX_START_CASH_CENTS) { "Das private Startguthaben muss zwischen 0 und 1 Milliarde Cr liegen." }
         require(draft.startYear in -1000..1000) { "Das Startjahr muss zwischen −1000 und 1000 liegen." }
         val garCommand = draft.leadership && ProcurementPolicy.bloc(player.faction) == FactionId.REPUBLIC
         require(!draft.garMajority || garCommand) { "Ein GAR-Mehrheitsanteil setzt die republikanische Leitungsrolle voraus." }
@@ -50,7 +86,7 @@ object CareerEngine {
         val configuration = StartConfiguration(
             commanderName = player.name.trim(),
             startYear = draft.startYear,
-            privateInitialCash = if (draft.leadership || sandbox) 10_000_000.0 else 60_000.0,
+            privateInitialCash = initialCash / 100.0,
             playerOwnershipPercent = if (draft.garMajority) 60.0 else 0.0,
             gameMode = if (sandbox) GameMode.SANDBOX else GameMode.SIMULATION,
             randomSeed = seed
@@ -154,10 +190,10 @@ object CareerEngine {
         require(draft.governance != Governance.BOARD || founders.values.any { CompanyRole.BOARD in it.roles }) {
             "Vorstandsbeschlüsse erfordern mindestens ein Vorstandsmitglied."
         }
+        founderFundingError(draft, career.contacts, state.personal.cash)?.let { throw IllegalArgumentException(it) }
         val contacts = career.contacts.associateBy { it.id }.toMutableMap()
         val sharePrice = draft.capitalCents / ISSUED_SHARES
         val playerPayment = founders.getValue(PLAYER_ID).shares * sharePrice / 100.0
-        require(playerPayment <= state.personal.cash) { "Die persönliche Einlage übersteigt dein Guthaben." }
         for ((id, subscription) in founders) {
             if (id == PLAYER_ID) continue
             val contact = requireNotNull(contacts[id]) { "Ein Mitgründer fehlt im engsten Kreis." }
@@ -165,7 +201,6 @@ object CareerEngine {
                 "Mitgründer müssen erwachsen sein."
             }
             val payment = subscription.shares * sharePrice
-            require(contact.cashCents >= payment) { "${contact.profile.name} kann die Einlage nicht finanzieren." }
             contacts[id] = contact.copy(cashCents = contact.cashCents - payment)
         }
         val (id, counter) = state.nextId("corp")

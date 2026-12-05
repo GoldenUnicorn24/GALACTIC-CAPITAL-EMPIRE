@@ -103,13 +103,17 @@ fun CareerWizard(state: SimulationState, sandbox: Boolean, vm: GameViewModel, on
                     }
                 }
                 3 -> {
+                    StartFundingFields(draft, sandbox, ::update)
                     ToggleField("Corporation bei Spielbeginn gründen", founding) {
                         founding = it
                         update(draft.copy(corporation = if (it) draft.corporation ?: initialCharter(draft.player.homePlanetId) else null))
                     }
                     if (founding) {
                         val charter = draft.corporation ?: initialCharter(draft.player.homePlanetId)
-                        IncorporationFields(charter, draft.contacts, state.planets) { update(draft.copy(corporation = it)) }
+                        IncorporationFields(charter, draft.contacts, state.planets, CareerEngine.startCashCents(draft, sandbox) / 100.0,
+                            changeContactCash = { id, cents ->
+                                update(draft.copy(contacts = draft.contacts.map { if (it.id == id) it.copy(cashCents = cents) else it }))
+                            }) { update(draft.copy(corporation = it)) }
                     }
                 }
                 4 -> {
@@ -120,7 +124,16 @@ fun CareerWizard(state: SimulationState, sandbox: Boolean, vm: GameViewModel, on
                     if (draft.leadership && draft.player.faction in setOf(FactionId.REPUBLIC, FactionId.GAR)) {
                         ToggleField("60 % der GAR-Aktien übernehmen", draft.garMajority) { update(draft.copy(garMajority = it)) }
                     }
-                    Text(if (draft.leadership || sandbox) "10.000.000 Cr privates Startguthaben" else "60.000 Cr privates Startguthaben")
+                    StartFundingFields(draft, sandbox, ::update)
+                    if (founding) {
+                        draft.corporation?.let { charter ->
+                            val cash = CareerEngine.startCashCents(draft, sandbox) / 100.0
+                            CareerEngine.founderFundingError(charter, draft.contacts, cash)?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error)
+                                TextButton(onClick = { error = null; step = 3 }) { Text("Finanzierung bearbeiten") }
+                            }
+                        }
+                    }
                 }
                 5 -> {
                     val campaign = preview
@@ -171,15 +184,19 @@ fun CareerWizard(state: SimulationState, sandbox: Boolean, vm: GameViewModel, on
                         val issue = when (step) {
                             0 -> if (draft.player.name.isBlank()) "Bitte gib deinem Charakter einen Namen." else if (draft.player.startingAge !in 0..draft.player.species.maximumAge) "Bitte ein gültiges Alter eingeben." else null
                             2 -> if (draft.contacts.any { it.profile.name.isBlank() }) "Bitte benenne alle hinzugefügten Kontakte." else null
-                            3 -> finishedDraft.corporation?.let { charter ->
+                            3 -> if (CareerEngine.startCashCents(finishedDraft, sandbox) !in 0L..CareerEngine.MAX_START_CASH_CENTS) "Bitte ein gültiges Startguthaben eingeben." else finishedDraft.corporation?.let { charter ->
                                 CareerEngine.founderAllocationError(charter) ?: when {
                                     charter.name.trim().length !in 2..80 -> "Bitte einen gültigen Firmennamen eingeben."
                                     !charter.ticker.trim().uppercase(java.util.Locale.ROOT).matches(Regex("[A-Z][A-Z0-9]{1,5}")) -> "Ticker: 2–6 Buchstaben/Ziffern, beginnend mit einem Buchstaben."
                                     charter.capitalCents !in 10_000..100_000_000_000L || charter.capitalCents % CareerEngine.ISSUED_SHARES != 0L -> "Gründungskapital muss ein Vielfaches von 100 Cr sein."
-                                    else -> null
+                                    else -> CareerEngine.founderFundingError(charter, finishedDraft.contacts, CareerEngine.startCashCents(finishedDraft, sandbox) / 100.0)
                                 }
                             }
-                            4 -> if (finishedDraft.startYear !in -1000..1000) "Bitte ein gültiges Startjahr eingeben." else null
+                            4 -> when {
+                                finishedDraft.startYear !in -1000..1000 -> "Bitte ein gültiges Startjahr eingeben."
+                                CareerEngine.startCashCents(finishedDraft, sandbox) !in 0L..CareerEngine.MAX_START_CASH_CENTS -> "Bitte ein gültiges Startguthaben eingeben."
+                                else -> finishedDraft.corporation?.let { CareerEngine.founderFundingError(it, finishedDraft.contacts, CareerEngine.startCashCents(finishedDraft, sandbox) / 100.0) }
+                            }
                             else -> null
                         }
                         error = issue
@@ -293,7 +310,27 @@ private fun initialCharter(planet: String) = Incorporation(
 )
 
 @Composable
-private fun IncorporationFields(charter: Incorporation, contacts: List<Contact>, planets: Map<String, Planet>, change: (Incorporation) -> Unit) {
+private fun StartFundingFields(draft: CareerDraft, sandbox: Boolean, change: (CareerDraft) -> Unit) {
+    SurfaceCard {
+        Text("Private Startfinanzen", style = MaterialTheme.typography.titleMedium)
+        Text("Standard: 60.000 Cr; direkte Leitungsrolle oder Sandbox: 10 Mio. Cr.", style = MaterialTheme.typography.bodySmall)
+        ToggleField("Individuelles Startvermögen (alternative Startbedingungen)", draft.privateStartCashCents != null) {
+            change(draft.copy(privateStartCashCents = if (it) CareerEngine.startCashCents(draft, sandbox) else null))
+        }
+        if (draft.privateStartCashCents != null) {
+            CreditField("Privates Startguthaben (Cr)", draft.privateStartCashCents) { change(draft.copy(privateStartCashCents = it)) }
+        }
+        val cash = CareerEngine.startCashCents(draft, sandbox)
+        Text("Verfügbar vor Gründung: ${fmtCredits(cash / 100.0)}", style = MaterialTheme.typography.titleSmall)
+        if (cash !in 0L..CareerEngine.MAX_START_CASH_CENTS) Text("Erlaubt: 0 bis 1 Milliarde Cr.", color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+private fun IncorporationFields(
+    charter: Incorporation, contacts: List<Contact>, planets: Map<String, Planet>, playerCashCredits: Double,
+    changeContactCash: ((String, Long) -> Unit)? = null, change: (Incorporation) -> Unit
+) {
     CareerField("Firmenname", charter.name) { change(charter.copy(name = it.take(80))) }
     CareerField("Ticker", charter.ticker) { change(charter.copy(ticker = it.take(6))) }
     Choice("Hauptsitz", charter.headquartersId, planets.values.sortedBy { it.name }.map { it.id }, { planets[it]?.name ?: it }) {
@@ -307,7 +344,7 @@ private fun IncorporationFields(charter: Incorporation, contacts: List<Contact>,
     Text("Die Anteile der Mitgründer werden von deinen 100 % abgezogen. Beispiel: 30 bedeutet 30 %.", style = MaterialTheme.typography.bodySmall)
     val total = charter.founders.sumOf { it.shares.toLong() }
     Text("Verteilt: ${CareerEngine.formatOwnershipPercent(total.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt())} % / 100 %", style = MaterialTheme.typography.titleSmall)
-    CareerEngine.founderAllocationError(charter)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    CareerEngine.founderFundingError(charter, contacts, playerCashCredits)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     val people = listOf(CareerEngine.PLAYER_ID to "Du") + contacts.map { it.id to it.profile.name }
     people.forEach { (id, name) ->
         key(id) {
@@ -326,9 +363,16 @@ private fun IncorporationFields(charter: Incorporation, contacts: List<Contact>,
                     allocate(allocation.copy(shares = CareerEngine.parseOwnershipPercent(it) ?: -1))
                 }
             }
-            if (allocation.shares in 0..CareerEngine.ISSUED_SHARES && charter.capitalCents >= 0) {
-                val contribution = charter.capitalCents.toDouble() / CareerEngine.ISSUED_SHARES * allocation.shares / 100.0
-                Text("Einlage: ${fmtCredits(contribution)}", style = MaterialTheme.typography.bodySmall)
+            val contact = contacts.firstOrNull { it.id == id }
+            val available = if (id == CareerEngine.PLAYER_ID) playerCashCredits else (contact?.cashCents ?: 0L) / 100.0
+            if (contact != null && changeContactCash != null) {
+                CreditField("Startguthaben von $name (Cr)", contact.cashCents) { changeContactCash(id, it) }
+            }
+            CareerEngine.contributionCents(charter, allocation.shares)?.let { cents ->
+                val contribution = cents / 100.0
+                Text("Einlage: ${fmtCredits(contribution)} · Verfügbar: ${fmtCredits(available)}", style = MaterialTheme.typography.bodySmall)
+                if (contribution > available) Text("Fehlbetrag: ${fmtCredits(contribution - available)}", color = MaterialTheme.colorScheme.error)
+                else Text("Privates Restguthaben: ${fmtCredits(available - contribution)}", style = MaterialTheme.typography.bodySmall)
             }
             CompanyRole.entries.forEach { role ->
                 ToggleField(role.labelDe, role in allocation.roles) { selected ->
@@ -401,9 +445,9 @@ fun CareerProfileScreen(state: SimulationState, vm: GameViewModel) {
         }
         ToggleField("Weitere Corporation gründen", founding) { founding = it }
         if (founding) {
-            IncorporationFields(charter, career.contacts, state.planets) { payload = SimulationEngine.json.encodeToString(it) }
+            IncorporationFields(charter, career.contacts, state.planets, state.personal.cash) { payload = SimulationEngine.json.encodeToString(it) }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Button(onClick = {
+            Button(enabled = CareerEngine.founderFundingError(charter, career.contacts, state.personal.cash) == null, onClick = {
                 scope.launch {
                     vm.incorporate(charter).onSuccess { founding = false; error = null }.onFailure { error = it.message }
                 }
