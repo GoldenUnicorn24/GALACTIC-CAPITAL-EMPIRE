@@ -5,14 +5,14 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class LlmEndpointConfig(
     val enabled: Boolean = false,
-    val baseUrl: String = "http://127.0.0.1:11434/v1/chat/completions",
+    val baseUrl: String = "https://api.openai.com/v1/chat/completions",
     val modelName: String = "llama3.1",
-    val apiKey: String = ""
+    val allowLocalHttp: Boolean = false
 )
 
 @Serializable
 data class SimulationState(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 3,
     val saveSlotName: String = "Kampagne 22 VSY",
     val lastSavedEpochMs: Long = 0L,
     val date: GalacticDate = GalacticDate(),
@@ -20,6 +20,7 @@ data class SimulationState(
     val config: StartConfiguration = StartConfiguration(),
     val gameMode: GameMode = GameMode.SIMULATION,
     val allowOfflineProgression: Boolean = false,
+    val savedSpeed: SimulationSpeed = SimulationSpeed.PAUSED,
     val llmConfig: LlmEndpointConfig = LlmEndpointConfig(),
     val nextIdCounter: Long = 10_000L,
 
@@ -50,6 +51,10 @@ data class SimulationState(
 
     // AI Investors & Governance
     val aiInvestors: Map<String, AiInvestor> = emptyMap(),
+    val marketMaker: MarketParticipant = MarketParticipant(85_000_000.0),
+    val retailAccount: MarketParticipant = MarketParticipant(45_000_000.0),
+    val brokerageFees: Double = 0.0,
+    val exchangeInitialized: Boolean = false,
     val retailPool: RetailInvestorPool = RetailInvestorPool(),
     val shareholderMeetings: List<ShareholderMeeting> = emptyList(),
     val investorMessages: List<InvestorMessage> = emptyList(),
@@ -62,10 +67,22 @@ data class SimulationState(
     val buildOrders: List<ShipBuildOrder> = emptyList(),
     val shipAuctions: List<ShipAuctionListing> = emptyList(),
     val battles: List<BattleRecord> = emptyList(),
+    val career: CareerState? = null,
+    val blueprints: Map<String, ProductBlueprint> = emptyMap(),
+    val productFactories: Map<String, ProductFactory> = emptyMap(),
+    val productionRuns: List<ProductionRun> = emptyList(),
+    val deliveredProducts: Map<String, Map<String, Int>> = emptyMap(),
+    val commandOrganizationId: String = "gar",
+    val commandFaction: FactionId = FactionId.GAR,
+    val hasMilitaryCommand: Boolean = true,
+    val commandHomePlanetId: String = "coruscant",
+    val organizationAccounts: Map<String, GarCorporateState> = emptyMap(),
+    val shipConstructionLicenses: List<ShipConstructionLicense> = emptyList(),
 
     // Galaxy, Trade & Logistics
     val planets: Map<String, Planet> = emptyMap(),
     val hyperlanes: List<Hyperlane> = emptyList(),
+    val regionalMarkets: Map<String, RegionalMarket> = emptyMap(),
     val tradeRoutes: List<TradeRoute> = emptyList(),
     val warehouses: List<Warehouse> = emptyMap<String, Warehouse>().values.toList(),
     val supplyContracts: List<SupplyContract> = emptyList(),
@@ -88,6 +105,20 @@ data class SimulationState(
     val chronicle: List<ChronicleEvent> = emptyList(),
     val editorAuditLog: List<EditorAuditEntry> = emptyList()
 ) {
+    fun organizationAccount(id: String = commandOrganizationId): GarCorporateState? =
+        if (id == "gar") gar else organizationAccounts[id]
+
+    fun withOrganizationAccount(id: String, account: GarCorporateState): SimulationState {
+        if (id == "gar") return copy(gar = account)
+        val accounts = organizationAccounts + (id to account)
+        val listing = companies[id] ?: return copy(organizationAccounts = accounts)
+        val statement = com.gar.galacticcapital.sim.engine.AccountingEngine.computeStatements(account, date.totalDaysElapsed)
+        val updated = listing.copy(cash = account.treasuryCash, totalAssets = statement.totalAssets,
+            totalDebt = statement.totalLiabilities, quarterlyRevenue = statement.totalRevenue,
+            quarterlyExpenses = statement.totalExpenses, quarterlyNetIncome = statement.netIncome)
+        return copy(organizationAccounts = accounts, companies = companies + (id to updated))
+    }
+
     fun nextId(prefix: String): Pair<String, Long> = "${prefix}_${nextIdCounter}" to (nextIdCounter + 1L)
 
     fun privateStockPortfolioValue(): Double {

@@ -1,5 +1,8 @@
 package com.gar.galacticcapital.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -10,8 +13,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,11 +36,11 @@ fun MoreHubScreen(state: SimulationState, saveSlots: List<SaveSlotEntity>, navig
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item { SectionHeading("Kommunikation, Politik & Stab") }
-        item { NavListRow("Nachrichten & Berichte", "HoloNet-Feed & eigener Berichtseditor mit KI-Bewertung", Icons.Default.Newspaper, onClick = { navigator.navigate(AppRoute.NewsAndReports) }, badgeText = "${state.news.size}") }
-        item { NavListRow("KI-Führungsstab (9 Berater)", "Live-Briefings, Empfehlungen, Vollmachten & optionaler KI-Chat", Icons.Default.Groups, onClick = { navigator.navigate(AppRoute.CommandStaff) }, accent = GarColors.HoloCyan) }
+        item { NavListRow("Nachrichten & Berichte", "HoloNet-Feed und eigene Meldungen", Icons.Default.Newspaper, onClick = { navigator.navigate(AppRoute.NewsAndReports) }, badgeText = "${state.news.size}") }
+        if (state.commandOrganizationId == "gar") item { NavListRow("KI-Führungsstab (9 Berater)", "Live-Briefings, Empfehlungen, Vollmachten & optionaler KI-Chat", Icons.Default.Groups, onClick = { navigator.navigate(AppRoute.CommandStaff) }, accent = GarColors.HoloCyan) }
         item { NavListRow("Aktionäre & Hauptversammlungen", "${state.aiInvestors.size} Großinvestoren • Abstimmungen", Icons.Default.HowToVote, onClick = { navigator.navigate(AppRoute.Shareholders) }, accent = GarColors.WarningAmber) }
-        item { NavListRow("Galaktischer Senat & Forschung", "Stabilität ${(state.republicStability * 100).toInt()}% • ${state.researchProjects.size} Forschungsprojekte", Icons.Default.Gavel, onClick = { navigator.navigate(AppRoute.SenateAndResearch) }, accent = GarColors.RepublicRed) }
-        item { NavListRow("Galaktische Chronik", "Vollständige Ereignishistorie seit 22 VSY", Icons.Default.History, onClick = { navigator.navigate(AppRoute.Chronicle) }) }
+        if (state.commandOrganizationId == "gar") item { NavListRow("Galaktischer Senat & Forschung", "Stabilität ${(state.republicStability * 100).toInt()}% • ${state.researchProjects.size} Forschungsprojekte", Icons.Default.Gavel, onClick = { navigator.navigate(AppRoute.SenateAndResearch) }, accent = GarColors.RepublicRed) }
+        item { NavListRow("Galaktische Chronik", "Ereignisse seit Kampagnenbeginn", Icons.Default.History, onClick = { navigator.navigate(AppRoute.Chronicle) }) }
 
         item { Spacer(Modifier.height(6.dp)); SectionHeading("Spielverwaltung & Einstellungen") }
         item { NavListRow("Spielstände & Neue Kampagne", "${saveSlots.size} Spielstände • JSON Import/Export", Icons.Default.Save, onClick = { navigator.navigate(AppRoute.SavesAndCampaign) }, accent = GarColors.MarketGreen) }
@@ -65,6 +66,7 @@ fun NewsAndReportsSubScreen(state: SimulationState, vm: GameViewModel) {
     var body by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(NewsCategory.PRESS_RELEASE) }
     var visibility by remember { mutableStateOf(VisibilityLevel.PUBLIC) }
+    var targetCompany by remember { mutableStateOf("") }
     var showComposer by remember { mutableStateOf(true) }
 
     LazyColumn(
@@ -82,9 +84,9 @@ fun NewsAndReportsSubScreen(state: SimulationState, vm: GameViewModel) {
                 }
                 if (showComposer) {
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Überschrift (z.B. GAR meldet Rekordgewinn)") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Überschrift") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Berichtstext (wird von KI-Anlegern ausgewertet)") }, minLines = 2, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Berichtstext") }, minLines = 2, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
                     Text("Kategorie: ${category.labelDe}", style = MaterialTheme.typography.labelMedium, color = GarColors.TextSecondary)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -98,13 +100,14 @@ fun NewsAndReportsSubScreen(state: SimulationState, vm: GameViewModel) {
                         }
                     }
                     Spacer(Modifier.height(10.dp))
+                    Choice("Betroffenes Unternehmen", targetCompany, listOf("") + state.companies.values.sortedBy { it.name }.map { it.id },
+                        { state.companies[it]?.name ?: "Keines ausgewählt" }) { targetCompany = it }
                     PrimaryActionButton(
                         text = "Veröffentlichen",
                         onClick = {
                             if (title.isNotBlank()) {
-                                vm.publishReport(title, body, category, visibility, listOf("gar", "kdy"))
-                                title = ""
-                                body = ""
+                                vm.publishReport(title, body, category, visibility, listOf(targetCompany).filter { it.isNotBlank() })
+
                             }
                         },
                         enabled = title.isNotBlank(),
@@ -302,12 +305,13 @@ fun ChronicleSubScreen(state: SimulationState) {
 }
 
 @Composable
-fun SavesAndCampaignSubScreen(state: SimulationState, saveSlots: List<SaveSlotEntity>, vm: GameViewModel) {
-    val clipboard = LocalClipboardManager.current
-    var newName by remember { mutableStateOf("GAR Kampagne 22 VSY") }
-    var garCash by remember { mutableStateOf("20000000") }
-    var privCash by remember { mutableStateOf("10000000") }
-    var importJson by remember { mutableStateOf("") }
+fun SavesAndCampaignSubScreen(state: SimulationState, saveSlots: List<SaveSlotEntity>, vm: GameViewModel, navigator: AppNavigator) {
+    val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+        uri?.let(vm::exportSaveFile)
+    }
+    val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let(vm::importSaveFile)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -320,7 +324,7 @@ fun SavesAndCampaignSubScreen(state: SimulationState, saveSlots: List<SaveSlotEn
                 Spacer(Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryActionButton("Jetzt speichern", onClick = { vm.saveCurrentSlot() }, containerColor = GarColors.MarketGreen, modifier = Modifier.weight(1f))
-                    SecondaryActionButton("JSON kopieren", onClick = { clipboard.setText(AnnotatedString(vm.exportSaveJson())) }, modifier = Modifier.weight(1f))
+                    SecondaryActionButton("Datei exportieren", onClick = { exportFile.launch("galactic-capital-save.json") }, modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -337,29 +341,12 @@ fun SavesAndCampaignSubScreen(state: SimulationState, saveSlots: List<SaveSlotEn
             }
         }
         item {
-            SurfaceCard {
-                Text("Neue Kampagne starten (22 VSY)", style = MaterialTheme.typography.titleMedium, color = GarColors.TextPrimary)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("Kampagnenname") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = garCash, onValueChange = { garCash = it.filter { c -> c.isDigit() } }, label = { Text("GAR-Kasse") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = privCash, onValueChange = { privCash = it.filter { c -> c.isDigit() } }, label = { Text("Privatkapital") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(10.dp))
-                PrimaryActionButton("Neue Kampagne erstellen", onClick = {
-                    vm.createNewCampaign(StartConfiguration(garInitialLiquidity = garCash.toDoubleOrNull() ?: 20_000_000.0, privateInitialCash = privCash.toDoubleOrNull() ?: 10_000_000.0, randomSeed = System.currentTimeMillis()), newName)
-                }, containerColor = GarColors.RepublicRed, contentColor = GarColors.TextPrimary, modifier = Modifier.fillMaxWidth())
-            }
+            PrimaryActionButton("Neue Karriere", onClick = { navigator.navigate(AppRoute.CareerWizard()) }, modifier = Modifier.fillMaxWidth())
+            SecondaryActionButton("Sandbox", onClick = { navigator.navigate(AppRoute.CareerWizard(sandbox = true)) }, modifier = Modifier.fillMaxWidth())
         }
         item {
-            SurfaceCard {
-                Text("Spielstand aus JSON importieren", style = MaterialTheme.typography.titleMedium, color = GarColors.TextPrimary)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = importJson, onValueChange = { importJson = it }, placeholder = { Text("JSON einfügen...") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                SecondaryActionButton("Importieren", onClick = { if (importJson.isNotBlank()) { vm.importSaveJson(importJson); importJson = "" } }, accent = GarColors.MarketGreen, modifier = Modifier.fillMaxWidth())
-            }
+            SecondaryActionButton("Spielstand importieren", onClick = { importFile.launch(arrayOf("application/json", "text/plain")) },
+                modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -437,7 +424,8 @@ fun SettingsSubScreen(state: SimulationState, vm: GameViewModel) {
     var llmEnabled by remember(state.llmConfig) { mutableStateOf(state.llmConfig.enabled) }
     var llmUrl by remember(state.llmConfig) { mutableStateOf(state.llmConfig.baseUrl) }
     var llmModel by remember(state.llmConfig) { mutableStateOf(state.llmConfig.modelName) }
-    var llmKey by remember(state.llmConfig) { mutableStateOf(state.llmConfig.apiKey) }
+    var localHttp by remember(state.llmConfig) { mutableStateOf(state.llmConfig.allowLocalHttp) }
+    var llmKey by remember(state.llmConfig) { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -449,7 +437,7 @@ fun SettingsSubScreen(state: SimulationState, vm: GameViewModel) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Offline-Fortschritt bei geschlossener App", style = MaterialTheme.typography.titleSmall, color = GarColors.TextPrimary)
-                        Text("Simuliert im Hintergrund weiter (max. 60 Tage pro Pause).", style = MaterialTheme.typography.bodySmall, color = GarColors.TextSecondary)
+                        Text("Holt beim nächsten App-Start bis zu 60 Spieltage nach, sofern die Zeit beim Speichern lief.", style = MaterialTheme.typography.bodySmall, color = GarColors.TextSecondary)
                     }
                     Switch(checked = state.allowOfflineProgression, onCheckedChange = { vm.toggleOfflineProgression() })
                 }
@@ -470,11 +458,27 @@ fun SettingsSubScreen(state: SimulationState, vm: GameViewModel) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = llmModel, onValueChange = { llmModel = it }, label = { Text("Modellname (z.B. llama3.1)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = llmKey, onValueChange = { llmKey = it }, label = { Text("API-Key (optional, lokal gespeichert)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = llmKey, onValueChange = { llmKey = it }, label = { Text("Neuer API-Key (optional)") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Lokales HTTP ausdrücklich erlauben", modifier = Modifier.weight(1f))
+                        Switch(checked = localHttp, onCheckedChange = { localHttp = it })
+                    }
+                    Text("Beim Fragen werden deine Nachricht und Simulationsdaten an diesen Endpunkt gesendet.")
                 }
                 Spacer(Modifier.height(10.dp))
-                PrimaryActionButton("Einstellungen speichern", onClick = { vm.updateLlmConfig(llmEnabled, llmUrl, llmModel, llmKey) }, modifier = Modifier.fillMaxWidth())
+                PrimaryActionButton("Einstellungen speichern", onClick = { vm.updateLlmConfig(llmEnabled, llmUrl, llmModel, llmKey, localHttp) }, modifier = Modifier.fillMaxWidth())
             }
         }
+        item {
+            SurfaceCard {
+                Text("Bildnachweise", style = MaterialTheme.typography.titleMedium)
+                Text("V-19 Torrent Starfighter und LAAT/i Gunship · A308 Digital · CC BY 4.0")
+                val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                TextButton(onClick = { uriHandler.openUri("https://sketchfab.com/3d-models/v-19-torrent-starfighter-67804739c036405faea16120d31bc65a") }) { Text("V-19 Torrent auf Sketchfab") }
+                TextButton(onClick = { uriHandler.openUri("https://sketchfab.com/3d-models/laati-gunship-74dcce4616614706a5a14cc18f9e051f") }) { Text("LAAT/i auf Sketchfab") }
+                TextButton(onClick = { uriHandler.openUri("https://creativecommons.org/licenses/by/4.0/") }) { Text("Lizenz CC BY 4.0") }
+            }
+        }
+
     }
 }

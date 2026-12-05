@@ -26,7 +26,9 @@ import com.gar.galacticcapital.viewmodel.GameViewModel
  */
 @Composable
 fun EconomyHubScreen(state: SimulationState, navigator: AppNavigator) {
-    val st = remember(state.gar, state.date.totalDaysElapsed) { AccountingEngine.computeStatements(state.gar, state.date.totalDaysElapsed) }
+    val account = state.organizationAccount(state.career?.activeCompanyId ?: state.commandOrganizationId)
+    val st = account?.let { AccountingEngine.computeStatements(it, state.date.totalDaysElapsed) }
+
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -35,14 +37,16 @@ fun EconomyHubScreen(state: SimulationState, navigator: AppNavigator) {
     ) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("GAR-Kasse", fmtCredits(state.gar.treasuryCash), subtitle = "Aktiva ${fmtCredits(st.totalAssets)}", valueColor = GarColors.HoloBlue, modifier = Modifier.weight(1f))
-                StatTile("Periodenergebnis", fmtCredits(st.netIncome), subtitle = "Eigenkapital ${fmtCredits(st.totalEquity)}", valueColor = if (st.netIncome >= 0) GarColors.MarketGreen else GarColors.MarketRed, modifier = Modifier.weight(1f))
+                StatTile("Organisationskasse", fmtCredits(account?.treasuryCash ?: 0.0), subtitle = "Aktiva ${fmtCredits(st?.totalAssets ?: 0.0)}", valueColor = GarColors.HoloBlue, modifier = Modifier.weight(1f))
+                StatTile("Periodenergebnis", fmtCredits(st?.netIncome ?: 0.0), subtitle = "Eigenkapital ${fmtCredits(st?.totalEquity ?: 0.0)}", valueColor = if ((st?.netIncome ?: 0.0) >= 0) GarColors.MarketGreen else GarColors.MarketRed, modifier = Modifier.weight(1f))
             }
         }
         item { SectionHeading("Wirtschaftsbereiche") }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                NavListRow("GAR-Finanzen & Doppelte Buchführung", "Bilanz, GuV, Cashflow, 9 Geschäftsbereiche & Kapitalmaßnahmen", Icons.Default.AccountBalance, onClick = { navigator.navigate(AppRoute.GarAccounting) }, accent = GarColors.HoloBlue)
+                if (state.commandOrganizationId == "gar") NavListRow("GAR-Finanzen & Doppelte Buchführung", "Bilanz, GuV, Cashflow, 9 Geschäftsbereiche & Kapitalmaßnahmen", Icons.Default.AccountBalance, onClick = { navigator.navigate(AppRoute.GarAccounting) }, accent = GarColors.HoloBlue)
+                if (state.career != null) NavListRow("Corporations", "Eigentum, Fertigung und Kapitalmarkt", Icons.Default.Business,
+                    onClick = { navigator.navigate(AppRoute.CareerProfile) }, accent = GarColors.HoloBlue)
                 NavListRow("Galaxiskarte & Handelsrouten", "${state.planets.size} Planeten • ${state.tradeRoutes.count { it.isActive }} aktive Routen • Lagerhäuser", Icons.Default.Public, onClick = { navigator.navigate(AppRoute.GalaxyAndTrade) }, accent = GarColors.HoloCyan)
                 NavListRow("Rohstoffmärkte (12 Güter)", "Durastahl, Tibanna-Gas, Bacta, Reaktoren & mehr", Icons.Default.Inventory2, onClick = { navigator.navigate(AppRoute.Commodities) }, accent = GarColors.WarningAmber)
                 NavListRow("Anleihen, ETFs, Derivate & FX", "Staats-/Firmenanleihen, Optionen, Futures, Währungen & Immobilien", Icons.Default.TrendingUp, onClick = { navigator.navigate(AppRoute.AdditionalMarkets) }, accent = GarColors.MarketGreen)
@@ -148,7 +152,12 @@ private fun AccountingRow(label: String, amount: Double, bold: Boolean = false) 
 
 @Composable
 fun GalaxyAndTradeSubScreen(state: SimulationState, vm: GameViewModel) {
-    var selectedPlanetId by remember { mutableStateOf("coruscant") }
+    var selectedPlanetId by remember(state.commandHomePlanetId) { mutableStateOf(state.commandHomePlanetId) }
+    var destinationId by remember { mutableStateOf("") }
+    var quantity by remember { mutableStateOf("100") }
+    var commodity by remember { mutableStateOf(CommodityType.DURASTEEL) }
+    val owner = state.career?.activeCompanyId ?: state.commandOrganizationId
+    val routes = state.tradeRoutes.filter { it.organizationId == owner }
     val pl = state.planets[selectedPlanetId] ?: state.planets.values.first()
 
     LazyColumn(
@@ -179,18 +188,24 @@ fun GalaxyAndTradeSubScreen(state: SimulationState, vm: GameViewModel) {
                 Spacer(Modifier.height(8.dp))
                 Text("Ressourcen: ${pl.primaryResources.joinToString { it.labelDe }} • Zoll: ${"%.1f".format(pl.tariffRate * 100)}%", style = MaterialTheme.typography.bodySmall, color = GarColors.HoloBlue)
                 Spacer(Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrimaryActionButton("Route → Coruscant", onClick = {
-                        vm.createTradeRoute(pl.id, "coruscant", pl.primaryResources.firstOrNull() ?: CommodityType.DURASTEEL, 300.0, "fleet_2")
-                    }, modifier = Modifier.weight(1f))
-                    SecondaryActionButton("Lagerhaus (2,4M)", onClick = { vm.buildWarehouse(pl.id) }, modifier = Modifier.weight(1f))
+                Choice("Ziel", destinationId, state.planets.values.filter { it.id != pl.id }.sortedBy { it.name }.map { it.id },
+                    { state.planets[it]?.name ?: "Auswählen" }) { destinationId = it }
+                Choice("Ware", commodity, CommodityType.entries, { it.labelDe }) { commodity = it }
+                CareerField("Frachtmenge", quantity) { quantity = it }
+                val amount = quantity.replace(',', '.').toDoubleOrNull()
+                PrimaryActionButton("Handelsroute einrichten", onClick = {
+                    vm.createTradeRoute(pl.id, destinationId, commodity, amount ?: 0.0, null)
+                }, enabled = destinationId.isNotBlank() && destinationId != pl.id && amount != null && amount.isFinite() && amount > 0.0)
+                if (state.commandOrganizationId == "gar") {
+                    SecondaryActionButton("Lagerhaus · 2,4 Mio. Cr", onClick = { vm.buildWarehouse(pl.id) })
                 }
             }
         }
-        item { SectionHeading("Aktive Handelsrouten (${state.tradeRoutes.size})") }
-        items(state.tradeRoutes, key = { it.id }) { tr ->
+        item { SectionHeading("Eigene Handelsrouten (${routes.size})") }
+        items(routes, key = { it.id }) { tr ->
             SurfaceCard {
                 Text(tr.nameDe, style = MaterialTheme.typography.titleSmall, color = GarColors.TextPrimary)
+                Text(tr.statusDe)
                 Text("Menge: ${tr.volumePerTrip.toInt()} • Eskorte: ${tr.escortFleetId ?: "Keine"} • Kum. Gewinn: ${fmtCredits(tr.cumulativeProfit)}", style = MaterialTheme.typography.bodySmall, color = GarColors.MarketGreen)
             }
         }

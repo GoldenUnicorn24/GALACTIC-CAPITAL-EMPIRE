@@ -54,6 +54,9 @@ object FinancialMarketsEngine {
         isBuy: Boolean,
         ownerType: OrderOwnerType
     ): SimulationState {
+        if (ownerType !in setOf(OrderOwnerType.PLAYER_PRIVATE, OrderOwnerType.GAR_TREASURY) ||
+            (ownerType == OrderOwnerType.GAR_TREASURY && state.commandOrganizationId != "gar")) return state
+        if (!units.isFinite()) return state
         if (units <= 0.0) return state
         val market = state.commodities[type] ?: return state
         val value = units * market.galacticSpotPrice
@@ -280,6 +283,8 @@ object FinancialMarketsEngine {
 
     // === REAL ESTATE & SPACE STATIONS ===
     fun buyRealEstate(state: SimulationState, assetId: String, ownerType: OrderOwnerType): SimulationState {
+        if (ownerType !in setOf(OrderOwnerType.PLAYER_PRIVATE, OrderOwnerType.GAR_TREASURY) ||
+            (ownerType == OrderOwnerType.GAR_TREASURY && state.commandOrganizationId != "gar")) return state
         val asset = state.realEstate[assetId] ?: return state
         if (asset.ownerType != null) return state
         var s = state
@@ -340,6 +345,9 @@ object FinancialMarketsEngine {
 
     // === BANKING & INSURANCE ===
     fun foundBank(state: SimulationState, name: String, initialCapital: Double, ownerType: OrderOwnerType): SimulationState {
+        if (ownerType !in setOf(OrderOwnerType.PLAYER_PRIVATE, OrderOwnerType.GAR_TREASURY) ||
+            (ownerType == OrderOwnerType.GAR_TREASURY && state.commandOrganizationId != "gar")) return state
+        if (!initialCapital.isFinite()) return state
         if (initialCapital < 2_000_000.0) return state
         var s = state
         if (ownerType == OrderOwnerType.GAR_TREASURY) {
@@ -370,6 +378,9 @@ object FinancialMarketsEngine {
     }
 
     fun foundInsuranceCompany(state: SimulationState, name: String, reserveCapital: Double, ownerType: OrderOwnerType): SimulationState {
+        if (ownerType !in setOf(OrderOwnerType.PLAYER_PRIVATE, OrderOwnerType.GAR_TREASURY) ||
+            (ownerType == OrderOwnerType.GAR_TREASURY && state.commandOrganizationId != "gar")) return state
+        if (!reserveCapital.isFinite()) return state
         if (reserveCapital < 1_500_000.0) return state
         var s = state
         if (ownerType == OrderOwnerType.GAR_TREASURY) {
@@ -405,6 +416,9 @@ object FinancialMarketsEngine {
         borrowerType: OrderOwnerType,
         collateral: String
     ): SimulationState {
+        if (borrowerType !in setOf(OrderOwnerType.PLAYER_PRIVATE, OrderOwnerType.GAR_TREASURY) ||
+            (borrowerType == OrderOwnerType.GAR_TREASURY && state.commandOrganizationId != "gar")) return state
+        if (!principal.isFinite()) return state
         if (principal <= 0.0 || termDays < 30) return state
         var s = state
         val rate = (s.baseCentralBankRate + 0.022).coerceIn(0.03, 0.18)

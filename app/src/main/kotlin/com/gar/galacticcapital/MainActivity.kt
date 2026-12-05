@@ -16,6 +16,9 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -66,6 +69,41 @@ private fun GalacticCapitalApp(vm: GameViewModel) {
     val llmLoading by vm.llmLoading.collectAsStateWithLifecycle()
 
     val navigator = rememberAppNavigator()
+    var showMainMenu by rememberSaveable { mutableStateOf(true) }
+    if (showMainMenu) {
+        Surface(modifier = Modifier.fillMaxSize(), color = GarColors.Obsidian) {
+            Column(
+                modifier = Modifier.fillMaxWidth().statusBarsPadding().navigationBarsPadding()
+                    .verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Spacer(Modifier.height(32.dp))
+                Text("Galactic Capital Empire", style = MaterialTheme.typography.headlineLarge, color = GarColors.TextPrimary)
+                fun open(route: AppRoute) {
+                    showMainMenu = false
+                    navigator.navigate(route)
+                }
+                if (saveSlots.isNotEmpty()) {
+                    Button(onClick = { showMainMenu = false }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text("Fortsetzen")
+                    }
+                }
+                Button(onClick = { open(AppRoute.CareerWizard()) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("Neue Karriere")
+                }
+                OutlinedButton(onClick = { open(AppRoute.SavesAndCampaign) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("Spielstände")
+                }
+                OutlinedButton(onClick = { open(AppRoute.Settings) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("Einstellungen")
+                }
+                OutlinedButton(onClick = { open(AppRoute.CareerWizard(sandbox = true)) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("Sandbox")
+                }
+            }
+        }
+        return
+    }
     var showTimeSheet by remember { mutableStateOf(false) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
@@ -253,7 +291,11 @@ private fun RouteContentHost(
         AppRoute.Shareholders -> ShareholdersSubScreen(state, vm)
         AppRoute.SenateAndResearch -> SenateAndResearchSubScreen(state, vm)
         AppRoute.Chronicle -> ChronicleSubScreen(state)
-        AppRoute.SavesAndCampaign -> SavesAndCampaignSubScreen(state, saveSlots, vm)
+        AppRoute.SavesAndCampaign -> SavesAndCampaignSubScreen(state, saveSlots, vm, navigator)
+        is AppRoute.CareerWizard -> CareerWizard(state, route.sandbox, vm) {
+            navigator.resetToStart()
+        }
+        AppRoute.CareerProfile -> CareerProfileScreen(state, vm)
         AppRoute.WorldEditor -> WorldEditorSubScreen(state, vm)
         AppRoute.Settings -> SettingsSubScreen(state, vm)
     }

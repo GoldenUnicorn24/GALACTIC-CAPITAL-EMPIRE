@@ -1,15 +1,15 @@
 package com.gar.galacticcapital.viewmodel
 
 import android.app.Application
+import android.net.Uri
+import java.io.ByteArrayOutputStream
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.gar.galacticcapital.data.GameDatabase
 import com.gar.galacticcapital.data.GameRepository
 import com.gar.galacticcapital.data.LlmAdvisorClient
-import com.gar.galacticcapital.data.OfflineSimulationWorker
+import com.gar.galacticcapital.data.AdvisorSecretStore
 import com.gar.galacticcapital.data.SaveSlotEntity
 import com.gar.galacticcapital.sim.engine.*
 import com.gar.galacticcapital.sim.model.*
@@ -22,7 +22,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 data class UiFeedback(
     val message: String,
@@ -31,8 +30,9 @@ data class UiFeedback(
 
 class GameViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repo = GameRepository(GameDatabase.getInstance(application).saveSlotDao())
+    private val repo = GameRepository(GameDatabase.getInstance(application).saveSlotDao(), application)
     private val stateMutex = Mutex()
+    private val advisorSecrets = AdvisorSecretStore(application)
 
     private val _state = MutableStateFlow(SimulationEngine.newGame())
     val state: StateFlow<SimulationState> = _state.asStateFlow()
@@ -62,6 +62,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var ticksSinceAutoSave = 0
 
     init {
+        WorkManager.getInstance(application).cancelUniqueWork("gar_offline_sim")
         viewModelScope.launch(Dispatchers.IO) {
             stateMutex.withLock {
                 val existing = repo.getAllSlots()
@@ -70,9 +71,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     val loaded = repo.loadState(latest.slotId)
                     if (loaded != null) {
                         val elapsed = System.currentTimeMillis() - loaded.lastSavedEpochMs
-                        val progressed = if (loaded.allowOfflineProgression && elapsed > 60_000L) {
-                            SimulationEngine.applyOfflineElapsedTime(loaded, elapsed, SimulationSpeed.X1)
-                        } else loaded
+                        val progressed = withContext(Dispatchers.Default) {
+                            SimulationEngine.applyOfflineElapsedTime(loaded, elapsed, loaded.savedSpeed)
+                        }
+                        if (progressed !== loaded) repo.saveState(latest.slotId, progressed.copy(savedSpeed = SimulationSpeed.PAUSED))
                         _activeSlotId.value = latest.slotId
                         _state.value = progressed
                         if (progressed.date.totalDaysElapsed > 0L) {
@@ -80,8 +82,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         return@launch
                     }
+                    notify("Der letzte Spielstand konnte nicht geladen werden.", isError = true)
+                    _activeSlotId.value = "slot_${java.util.UUID.randomUUID()}"
                 }
-                repo.saveState(_activeSlotId.value, _state.value)
             }
         }
         startSimulationLoop()
@@ -99,15 +102,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 val delayMs = (1000.0 / curSpeed.daysPerSecond).toLong().coerceAtLeast(30L)
                 delay(delayMs)
                 stateMutex.withLock {
+                    if (_speed.value == SimulationSpeed.PAUSED) return@withLock
                     _state.value = SimulationEngine.stepDay(_state.value)
-                }
-                ticksSinceAutoSave++
-                if (ticksSinceAutoSave >= 10) {
-                    ticksSinceAutoSave = 0
-                    val snapshot = _state.value
-                    val slotId = _activeSlotId.value
-                    withContext(Dispatchers.IO) {
-                        repo.saveState(slotId, snapshot)
+                    ticksSinceAutoSave++
+                    if (ticksSinceAutoSave >= 10) {
+                        ticksSinceAutoSave = 0
+                        withContext(Dispatchers.IO) {
+                            repo.saveState(_activeSlotId.value, _state.value.copy(savedSpeed = _speed.value))
+                        }
                     }
                 }
             }
@@ -155,11 +157,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.Default) {
             stateMutex.withLock {
                 val before = _state.value
-                val after = transform(before)
+                val isolated = before.copy(rng = before.rng.copy())
+                val result = transform(isolated)
+                val after = if (result === isolated && isolated.rng == before.rng) before else result
                 _state.value = after
                 if (after === before && unchangedErrorMsg != null) {
                     notify(unchangedErrorMsg, isError = true)
-                } else if (successMsg != null) {
+                } else if (after !== before && successMsg != null) {
                     notify(successMsg, isError = false)
                 }
             }
@@ -169,39 +173,77 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     // === SAVE / LOAD / IMPORT / EXPORT ===
     fun saveCurrentSlot() {
         viewModelScope.launch(Dispatchers.IO) {
-            val snapshot = stateMutex.withLock { _state.value }
-            repo.saveState(_activeSlotId.value, snapshot)
+            val snapshot = stateMutex.withLock {
+                val captured = _state.value.copy(savedSpeed = _speed.value)
+                repo.saveState(_activeSlotId.value, captured)
+                captured
+            }
             notify("Gespeichert: ${snapshot.saveSlotName} (${snapshot.date.formatGerman()})")
         }
     }
 
-    fun createNewCampaign(config: StartConfiguration, slotName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _speed.value = SimulationSpeed.PAUSED
-            val newId = "slot_${System.currentTimeMillis()}"
-            val fresh = SimulationEngine.newGame(config, slotName.ifBlank { "Kampagne 22 VSY" })
+    suspend fun activateCareer(campaign: SimulationState): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
             stateMutex.withLock {
+                val newId = "slot_${java.util.UUID.randomUUID()}"
+                repo.saveState(newId, campaign)
+                _speed.value = SimulationSpeed.PAUSED
                 _activeSlotId.value = newId
-                _state.value = fresh
+                _state.value = campaign
+                _showOnboarding.value = false
             }
-            repo.saveState(newId, fresh)
-            configureOfflineWorker(config.allowOfflineProgression)
-            notify("Neue Kampagne gestartet: ${fresh.saveSlotName}")
         }
+    }
+
+    suspend fun incorporate(charter: Incorporation): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            stateMutex.withLock {
+                val updated = CareerEngine.incorporate(_state.value, charter)
+                repo.saveState(_activeSlotId.value, updated)
+                _state.value = updated
+            }
+        }
+    }
+
+    suspend fun applyProductAction(transform: (SimulationState) -> SimulationState): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                stateMutex.withLock {
+                    val updated = transform(_state.value)
+                    repo.saveState(_activeSlotId.value, updated)
+                    _state.value = updated
+                }
+            }
+        }
+
+    fun converseWith(contactId: String, aboutWork: Boolean) {
+        viewModelScope.launch {
+            applyProductAction { CareerEngine.converse(it, contactId, aboutWork) }.onFailure {
+                notify(it.message ?: "Gespräch konnte nicht gespeichert werden.", true)
+            }
+        }
+    }
+
+    fun selectCorporation(id: String) = updateAtomic {
+        val career = it.career
+        if (career == null || career.companies.none { company -> company.id == id }) it
+        else it.copy(career = career.copy(activeCompanyId = id))
     }
 
     fun loadSlot(slotId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            _speed.value = SimulationSpeed.PAUSED
-            val loaded = repo.loadState(slotId)
-            if (loaded != null) {
-                stateMutex.withLock {
+            stateMutex.withLock {
+                val loaded = repo.loadState(slotId)
+                if (loaded != null) {
+                    _speed.value = SimulationSpeed.PAUSED
+                    ticksSinceAutoSave = 0
                     _activeSlotId.value = slotId
                     _state.value = loaded
+                    _showOnboarding.value = false
+                    notify("Spielstand geladen: ${loaded.saveSlotName}")
+                } else {
+                    notify("Spielstand konnte nicht geladen werden.", isError = true)
                 }
-                notify("Spielstand geladen: ${loaded.saveSlotName}")
-            } else {
-                notify("Spielstand konnte nicht geladen werden.", isError = true)
             }
         }
     }
@@ -213,21 +255,59 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportSaveJson(): String = SimulationEngine.exportToJson(_state.value)
-
-    fun importSaveJson(rawJson: String, slotName: String = "Importierter Spielstand") {
+    fun exportSaveFile(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val restored = SimulationEngine.importFromJson(rawJson).copy(saveSlotName = slotName)
-                val newId = "slot_imp_${System.currentTimeMillis()}"
+                val snapshot = stateMutex.withLock { _state.value }
+                val career = snapshot.career?.let { profile ->
+                    profile.copy(player = profile.player.copy(portraitFile = null), contacts = profile.contacts.map {
+                        it.copy(profile = it.profile.copy(portraitFile = null))
+                    })
+                }
+                val export = SimulationEngine.exportToJson(snapshot.copy(career = career,
+                    llmConfig = snapshot.llmConfig.copy(enabled = false)))
+                val resolver = getApplication<Application>().contentResolver
+                requireNotNull(resolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use { it.write(export) }
+            }.onSuccess { notify("Spielstand exportiert.") }.onFailure { notify("Die Datei konnte nicht exportiert werden.", true) }
+        }
+    }
+
+    fun importSaveFile(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val resolver = getApplication<Application>().contentResolver
+                val raw = requireNotNull(resolver.openInputStream(uri)).use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(16_384)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        require(output.size() + count <= 32 * 1024 * 1024) { "Die Spielstanddatei übersteigt 32 MiB." }
+                        output.write(buffer, 0, count)
+                    }
+                    output.toString("UTF-8")
+                }
+                val imported = SimulationEngine.importFromJson(raw)
+                require(imported.planets.isNotEmpty() && imported.companies.isNotEmpty()) { "Der Spielstand enthält keine Spielwelt." }
+                val career = imported.career?.let { profile ->
+                    profile.copy(player = profile.player.copy(portraitFile = null), contacts = profile.contacts.map {
+                        it.copy(profile = it.profile.copy(portraitFile = null))
+                    })
+                }
+                val restored = imported.copy(career = career, savedSpeed = SimulationSpeed.PAUSED,
+                    llmConfig = imported.llmConfig.copy(enabled = false))
+                val newId = "slot_imp_${java.util.UUID.randomUUID()}"
                 stateMutex.withLock {
+                    repo.saveState(newId, restored)
+                    _speed.value = SimulationSpeed.PAUSED
                     _activeSlotId.value = newId
                     _state.value = restored
+                    _showOnboarding.value = false
                 }
-                repo.saveState(newId, restored)
                 notify("Spielstand importiert (${restored.date.formatGerman()}).")
-            }.onFailure {
-                notify("Import fehlgeschlagen: Ungültiges JSON-Format.", isError = true)
+            }.onFailure { failure ->
+                notify(failure.message?.takeIf { it == "Die Spielstanddatei übersteigt 32 MiB." || it == "Der Spielstand enthält keine Spielwelt." }
+                    ?: "Die Datei konnte nicht als Spielstand geladen werden.", true)
             }
         }
     }
@@ -239,36 +319,45 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 _state.value = _state.value.copy(allowOfflineProgression = enabled)
                 enabled
             }
-            configureOfflineWorker(next)
             saveCurrentSlot()
             notify(if (next) "Offline-Fortschritt aktiviert." else "Offline-Fortschritt deaktiviert.")
         }
     }
 
-    private fun configureOfflineWorker(enabled: Boolean) {
-        val wm = WorkManager.getInstance(getApplication())
-        if (enabled) {
-            val req = PeriodicWorkRequestBuilder<OfflineSimulationWorker>(30, TimeUnit.MINUTES).build()
-            wm.enqueueUniquePeriodicWork("gar_offline_sim", ExistingPeriodicWorkPolicy.UPDATE, req)
-        } else {
-            wm.cancelUniqueWork("gar_offline_sim")
+    // === LLM CONFIG & QUERY ===
+    fun updateLlmConfig(enabled: Boolean, baseUrl: String, modelName: String, apiKey: String, localHttp: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val config = LlmEndpointConfig(enabled, baseUrl.trim(), modelName.trim(), localHttp)
+            if (enabled && !LlmAdvisorClient.validEndpoint(config)) {
+                notify("Für diesen Endpunkt ist HTTPS oder eine explizite lokale Freigabe erforderlich.", true)
+                return@launch
+            }
+            runCatching {
+                stateMutex.withLock {
+                    if (enabled && apiKey.isNotBlank()) advisorSecrets.write(_activeSlotId.value, config.baseUrl, apiKey.trim())
+                    val updated = _state.value.copy(llmConfig = config)
+                    repo.saveState(_activeSlotId.value, updated)
+                    _state.value = updated
+                }
+            }.onSuccess { notify("LLM-Einstellungen gespeichert.") }
+                .onFailure { notify("LLM-Einstellungen konnten nicht gespeichert werden.", true) }
         }
     }
-
-    // === LLM CONFIG & QUERY ===
-    fun updateLlmConfig(enabled: Boolean, baseUrl: String, modelName: String, apiKey: String) =
-        updateAtomic("LLM-Einstellungen gespeichert.") {
-            it.copy(llmConfig = LlmEndpointConfig(enabled, baseUrl, modelName, apiKey))
-        }
 
     fun askLlmAdvisor(role: StaffRole, question: String) {
         if (question.isBlank()) return
         viewModelScope.launch {
             _llmLoading.value = true
-            val snapshot = _state.value
+            val (slotId, snapshot) = stateMutex.withLock { _activeSlotId.value to _state.value }
             val prompt = CommandStaffEngine.buildLlmPromptForAdvisor(snapshot, role, question)
             val result = if (snapshot.llmConfig.enabled) {
-                LlmAdvisorClient.queryAdvisor(snapshot.llmConfig, prompt, question)
+                val secret = withContext(Dispatchers.IO) {
+                    runCatching { advisorSecrets.read(slotId, snapshot.llmConfig.baseUrl) }
+                }
+                secret.fold(
+                    onSuccess = { LlmAdvisorClient.queryAdvisor(snapshot.llmConfig, prompt, question, it) },
+                    onFailure = { LlmAdvisorClient.LlmResult.Error("Der lokale API-Key konnte nicht gelesen werden.") }
+                )
             } else {
                 val offlineAdvisor = snapshot.staff.find { it.role == role }
                 LlmAdvisorClient.LlmResult.Success(
@@ -382,6 +471,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelBuildOrder(buildOrderId: String) = updateAtomic("Bauauftrag storniert (70% Rückerstattung).") { FleetIndustryEngine.cancelBuildOrder(it, buildOrderId) }
     fun createFleet(name: String, commander: String, planetId: String) = updateAtomic("Flotte erstellt: $name") { FleetIndustryEngine.createFleet(it, name, commander, planetId) }
+    fun deployDeliveredProduct(productId: String, fleetId: String) =
+        updateAtomic("Einheit zugewiesen.", "Zuweisung abgelehnt. Bestand, Flotte und Kommando prüfen.") {
+            FleetIndustryEngine.deployDeliveredProduct(it, productId, fleetId)
+        }
+    fun dispatchFleet(fleetId: String, destination: String) =
+        updateAtomic("Flotte auf dem Weg.", "Reise abgelehnt. Flotte, Hyperraumroute und Treibstoff prüfen.") {
+            FleetIndustryEngine.dispatchFleet(it, fleetId, destination)
+        }
     fun assignShipToFleet(shipId: String, fleetId: String) = updateAtomic("Schiff der Flotte zugewiesen.") { FleetIndustryEngine.assignShipToFleet(it, shipId, fleetId) }
     fun buildShipyard(planetId: String, name: String) = updateAtomic("Neue GAR-Werft errichtet.", "GAR-Kasse (15 Mio. Cr) nicht ausreichend.") { FleetIndustryEngine.buildNewGarShipyard(it, planetId, name) }
     fun expandShipyard(yardId: String) = updateAtomic("Werft erweitert.", "GAR-Kasse (6,5 Mio. Cr) nicht ausreichend.") { FleetIndustryEngine.expandShipyard(it, yardId) }
@@ -399,7 +496,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     // === TRADE, POLITICS, NEWS, STAFF, INVESTORS & EDITOR ===
     fun createTradeRoute(origin: String, dest: String, commodity: CommodityType, volume: Double, escortFleetId: String?) =
-        updateAtomic("Handelsroute eingerichtet.") { TradeLogisticsEngine.createTradeRoute(it, origin, dest, commodity, volume, escortFleetId) }
+        updateAtomic("Handelsroute eingerichtet.", "Handelsroute abgelehnt. Ziel, Embargo, Strecke und Frachtkapazität prüfen.") { TradeLogisticsEngine.createTradeRoute(it, origin, dest, commodity, volume, escortFleetId) }
     fun buildWarehouse(planetId: String) = updateAtomic("Lagerhaus errichtet.", "GAR-Kasse (2,4 Mio. Cr) nicht ausreichend.") { TradeLogisticsEngine.buildWarehouse(it, planetId) }
     fun proposeBill(title: String, desc: String, cat: String, warCredit: Double, taxDelta: Double) =
         updateAtomic("Gesetzesentwurf im Senat eingereicht.") { PoliticsNewsEngine.proposeSenateBill(it, title, desc, cat, warCredit, taxDelta) }

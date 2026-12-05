@@ -179,7 +179,7 @@ object SeedWorldBuilder {
         ).associateBy { it.id }
 
         // 105+ Individual Major AI Investors
-        val aiInvestors = buildAiInvestors(companies, rng)
+        val aiInvestors = buildAiInvestors(companies, rng, playerGarShares)
 
         // Initial Trade Routes & Warehouses
         val tradeRoutes = listOf(
@@ -319,7 +319,7 @@ object SeedWorldBuilder {
         )
     }
 
-    private fun buildAiInvestors(companies: Map<String, Company>, rng: DeterministicRng): Map<String, AiInvestor> {
+    private fun buildAiInvestors(companies: Map<String, Company>, rng: DeterministicRng, playerGarShares: Long): Map<String, AiInvestor> {
         val named = listOf(
             Triple("San Hill", "muunilinst", FactionId.BANKING_CLAN),
             Triple("Nute Gunray", "cato_neimoidia", FactionId.TRADE_FEDERATION),
@@ -370,6 +370,9 @@ object SeedWorldBuilder {
         val listedIds = companies.values.filter { it.isListed }.map { it.id }
 
         val result = mutableMapOf<String, AiInvestor>()
+        val available = companies.mapValues { (id, company) ->
+            (company.totalShares - if (id == "gar") playerGarShares else 0L).coerceAtLeast(0L) / 3
+        }.toMutableMap()
         val totalCount = 105
         for (i in 0 until totalCount) {
             val (name, origin, faction) = if (i < named.size) {
@@ -393,6 +396,11 @@ object SeedWorldBuilder {
             if (i % 3 == 0) {
                 holdings["gar"] = (holdings["gar"] ?: 0L) + (2_500L + rng.nextInt(9_500)).toLong()
             }
+            val initialHoldings = holdings.mapValues { (id, shares) ->
+                val distributed = minOf(shares, available.getValue(id))
+                available[id] = available.getValue(id) - distributed
+                distributed
+            }.filterValues { it > 0 }
             val trust = when (faction) {
                 FactionId.REPUBLIC, FactionId.GAR -> 0.65 + rng.nextDouble() * 0.25
                 FactionId.CIS -> 0.20 + rng.nextDouble() * 0.25
@@ -421,7 +429,7 @@ object SeedWorldBuilder {
                     InvestorStrategy.SHORT_SELLER -> "Profitieren von überbewerteten Krisenkonzernen"
                     else -> "Langfristiger galaktischer Vermögensaufbau"
                 },
-                holdings = holdings,
+                holdings = initialHoldings,
                 isHostile = faction == FactionId.CIS && strat == InvestorStrategy.ACTIVIST
             )
         }

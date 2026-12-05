@@ -50,7 +50,21 @@ data class TradeRoute(
     val cycleDays: Int = 6,
     val daysUntilDelivery: Int = 6,
     val isActive: Boolean = true,
-    val cumulativeProfit: Double = 0.0
+    val cumulativeProfit: Double = 0.0,
+    val organizationId: String = "gar",
+    val chartered: Boolean = false,
+    val shipment: ConvoyShipment? = null,
+    val statusDe: String = "Bereit zur Beladung"
+)
+
+@Serializable
+data class ConvoyShipment(val quantity: Double, val cost: Double, val risk: Double)
+
+@Serializable
+data class RegionalMarket(
+    val cash: Double,
+    val inventory: Map<CommodityType, Double>,
+    val demand: Map<CommodityType, Double>
 )
 
 @Serializable

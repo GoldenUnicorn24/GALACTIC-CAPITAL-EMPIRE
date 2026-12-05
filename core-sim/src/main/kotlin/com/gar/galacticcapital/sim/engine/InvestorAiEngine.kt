@@ -28,7 +28,7 @@ object InvestorAiEngine {
         // Rotate active subset of AI investors each day for fast, realistic order flow
         val allInvestors = s.aiInvestors.values.toList()
         val activeCount = 24.coerceAtMost(allInvestors.size)
-        val startIdx = ((day * 17) % allInvestors.size).toInt()
+        val startIdx = if (allInvestors.isEmpty()) 0 else ((day * 17) % allInvestors.size).toInt()
 
         for (i in 0 until activeCount) {
             val inv = allInvestors[(startIdx + i) % allInvestors.size]
@@ -138,7 +138,7 @@ object InvestorAiEngine {
 
     private fun evolveAutonomousCorporations(state: SimulationState): SimulationState {
         val updated = state.companies.mapValues { (id, c) ->
-            if (id == state.gar.companyId || !c.isListed || c.isBankrupt) c
+            if (id == state.gar.companyId || id in state.organizationAccounts || !c.isListed || c.isBankrupt) c
             else {
                 val monthlyGrowth = (c.annualGrowthRate / 12.0) + state.rng.nextGaussian() * 0.012
                 val newRev = (c.quarterlyRevenue * (1.0 + monthlyGrowth)).coerceAtLeast(100_000.0)
@@ -238,6 +238,7 @@ object InvestorAiEngine {
         val magnitude = kotlin.math.abs(sentimentDelta).coerceIn(0.02, 0.35)
         val candidates = s.aiInvestors.values
             .filter { if (isPositive) it.cash > comp.currentPrice * 300.0 else (it.holdings[companyId] ?: 0L) > 100L }
+            .sortedBy { ((it.id.substringAfterLast('_').toLongOrNull() ?: 0L) + s.nextIdCounter) % s.aiInvestors.size.coerceAtLeast(1) }
             .take(6)
 
         for (inv in candidates) {
@@ -278,20 +279,21 @@ object InvestorAiEngine {
         targetCompanyId: String,
         offerPremiumPercent: Double = 15.0
     ): SimulationState {
-        if (targetCompanyId == "gar") return state
+        if (state.commandOrganizationId != "gar" || targetCompanyId == "gar" || !offerPremiumPercent.isFinite()) return state
         val target = state.companies[targetCompanyId] ?: return state
         if (!target.isListed || target.isBankrupt || target.isGarSubsidiary) return state
 
         val currentGarShares = state.gar.treasuryHoldings[targetCompanyId]?.shares ?: 0L
-        val neededForControl = ((target.totalShares * 51L) / 100L + 1L - currentGarShares).coerceAtLeast(0L)
+        val neededForControl = (target.totalShares / 2L + 1L - currentGarShares).coerceAtLeast(0L)
         if (neededForControl <= 0L) return state
 
         val offerPrice = target.currentPrice * (1.0 + (offerPremiumPercent / 100.0).coerceIn(0.05, 0.50))
         val totalCost = neededForControl * offerPrice
         if (state.gar.treasuryCash < totalCost) return state
 
+        val sellers = MatchingEngine.settleTenderSellers(state, targetCompanyId, neededForControl, offerPrice) ?: return state
         var s = AccountingEngine.postSimple(
-            state,
+            sellers,
             debitAccount = AccountingEngine.ACC_INVESTMENTS,
             creditAccount = AccountingEngine.ACC_CASH,
             amount = totalCost,
@@ -299,7 +301,8 @@ object InvestorAiEngine {
             categoryDe = "Investition"
         )
         val totalSharesNow = currentGarShares + neededForControl
-        val updatedHolding = StockHolding(targetCompanyId, totalSharesNow, offerPrice)
+        val previousBasis = state.gar.treasuryHoldings[targetCompanyId]?.averageCostBasis ?: 0.0
+        val updatedHolding = StockHolding(targetCompanyId, totalSharesNow, (previousBasis * currentGarShares + totalCost) / totalSharesNow)
         val updatedTarget = target.copy(
             isGarSubsidiary = true,
             parentCompanyId = "gar",
@@ -312,7 +315,7 @@ object InvestorAiEngine {
             dateFormatted = s.date.formatGerman(),
             categoryDe = "M&A",
             headlineDe = "Übernahme: ${target.name} wird GAR-Tochtergesellschaft",
-            detailDe = "Die GAR übernimmt 51% der Anteile an ${target.name} (${target.ticker}) für ${"%.2f".format(totalCost / 1_000_000.0)} Mio. Credits."
+            detailDe = "Die GAR übernimmt die Mehrheit der Anteile an ${target.name} (${target.ticker}) für ${"%.2f".format(totalCost / 1_000_000.0)} Mio. Credits."
         )
         s = s.copy(
             nextIdCounter = nextC,
@@ -321,7 +324,7 @@ object InvestorAiEngine {
                 treasuryHoldings = s.gar.treasuryHoldings + (targetCompanyId to updatedHolding),
                 subsidiaryCompanyIds = (s.gar.subsidiaryCompanyIds + targetCompanyId).distinct()
             ),
-            chronicle = (s.chronicle + chr).takeLast(500)
+            chronicle = s.chronicle + chr
         )
         return reactToCompanyEvent(s, targetCompanyId, sentimentDelta = 0.12)
     }

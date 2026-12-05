@@ -2,7 +2,7 @@ name: Android CI – GAR Galactic Capital Empire
 
 on:
   push:
-    branches: [ "main", "codex/v1.1-final" ]
+    branches: [ "main", "codex/v1.2-final" ]
   pull_request:
     branches: [ "main" ]
 
@@ -22,6 +22,8 @@ jobs:
         run: ./gradlew :core-sim:test --console=plain
       - name: Run App Unit Tests
         run: ./gradlew :app:testDebugUnitTest --console=plain
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug --console=plain
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --console=plain
       - name: Upload Debug APK Artifact

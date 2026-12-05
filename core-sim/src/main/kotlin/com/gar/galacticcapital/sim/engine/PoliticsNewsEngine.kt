@@ -4,11 +4,6 @@ import com.gar.galacticcapital.sim.model.*
 
 object PoliticsNewsEngine {
 
-    /**
-     * Player publishes a custom report, press release, annual report, rumor, etc.
-     * AI evaluates content keywords, visibility, and GAR fundamentals to compute
-     * credibility and genuine market impact.
-     */
     fun publishPlayerReport(
         state: SimulationState,
         titleDe: String,
@@ -17,69 +12,27 @@ object PoliticsNewsEngine {
         visibility: VisibilityLevel,
         affectedCompanyIds: List<String>
     ): SimulationState {
-        if (titleDe.isBlank()) return state
-        val lower = "$titleDe $bodyDe".lowercase()
-
-        val positiveWords = listOf("gewinn", "wachstum", "sieg", "auftrag", "dividende", "expansion", "stabil", "erfolg", "rekord", "frieden", "bündnis")
-        val negativeWords = listOf("verlust", "krise", "warnung", "angriff", "skandal", "embargo", "rückgang", "insolvenz", "blockade", "gefahr", "sanktion")
-        val posHits = positiveWords.count { lower.contains(it) }
-        val negHits = negativeWords.count { lower.contains(it) }
-
-        val rawSentiment = ((posHits - negHits) * 0.08).coerceIn(-0.45, 0.45)
-        val credibility = when (category) {
-            NewsCategory.ANNUAL_REPORT, NewsCategory.QUARTERLY_REPORT, NewsCategory.BUSINESS_REPORT -> 0.92
-            NewsCategory.AD_HOC, NewsCategory.PRESS_RELEASE, NewsCategory.INVESTOR_NOTICE -> 0.85
-            NewsCategory.BATTLE_REPORT, NewsCategory.FLEET_REPORT -> 0.88
-            NewsCategory.RUMOR -> 0.42
-            else -> 0.78
-        }
-
-        val effectiveSentiment = if (visibility == VisibilityLevel.PUBLIC) rawSentiment * credibility else 0.0
-        val aiEval = when {
-            visibility != VisibilityLevel.PUBLIC -> "Interne/vertrauliche Klassifizierung (${visibility.labelDe}) – keine direkte Börsenreaktion."
-            effectiveSentiment > 0.05 -> "Positives Marktsignal (Glaubwürdigkeit ${(credibility * 100).toInt()}%) – KI-Investoren erhöhen Kaufbereitschaft."
-            effectiveSentiment < -0.05 -> "Negatives Marktsignal (Glaubwürdigkeit ${(credibility * 100).toInt()}%) – KI-Investoren reduzieren Risiken."
-            else -> "Neutraler Informationsgehalt – stabile Markterwartung."
-        }
-
-        val targets = affectedCompanyIds.ifEmpty { listOf("gar") }
-        val (newsId, nextC) = state.nextId("news")
+        val title = titleDe.trim()
+        if (title.isBlank() || title.length > 200 || bodyDe.length > 8_000 ||
+            affectedCompanyIds.any { it !in state.companies }) return state
+        val (id, counter) = state.nextId("news")
         val article = NewsArticle(
-            id = newsId,
+            id = id,
             dayIndex = state.date.totalDaysElapsed,
             dateFormatted = state.date.formatGerman(),
-            titleDe = titleDe,
-            bodyDe = bodyDe,
+            titleDe = title,
+            bodyDe = bodyDe.trim(),
             category = category,
             visibility = visibility,
             authorName = state.personal.commanderName,
             isPlayerAuthored = true,
-            affectedCompanyIds = targets,
-            sentimentImpact = effectiveSentiment,
-            credibilityScore = credibility,
-            aiEvaluationDe = aiEval
+            affectedCompanyIds = affectedCompanyIds.distinct(),
+            sentimentImpact = 0.0,
+            credibilityScore = if (visibility == VisibilityLevel.PUBLIC) 0.3 else 0.0,
+            aiEvaluationDe = if (visibility == VisibilityLevel.PUBLIC) "Eigenmeldung mit unbestätigten Angaben."
+                else "Interner Bericht · ${visibility.labelDe}"
         )
-
-        var s = state.copy(
-            nextIdCounter = nextC,
-            news = (listOf(article) + state.news).take(300)
-        )
-
-        // Immediate investor trust & organic market order reaction for public reports
-        if (visibility == VisibilityLevel.PUBLIC && effectiveSentiment != 0.0) {
-            s = s.copy(
-                retailPool = s.retailPool.copy(
-                    aggregateSentiment = (s.retailPool.aggregateSentiment + effectiveSentiment * 0.12).coerceIn(0.10, 0.95)
-                ),
-                aiInvestors = s.aiInvestors.mapValues { (_, inv) ->
-                    inv.copy(trustInPlayer = (inv.trustInPlayer + effectiveSentiment * 0.06).coerceIn(0.05, 0.99))
-                }
-            )
-            for (cid in targets.take(3)) {
-                s = InvestorAiEngine.reactToCompanyEvent(s, cid, sentimentDelta = effectiveSentiment)
-            }
-        }
-        return s
+        return state.copy(nextIdCounter = counter, news = listOf(article) + state.news)
     }
 
     /**
@@ -94,6 +47,7 @@ object PoliticsNewsEngine {
         taxRateDelta: Double = 0.0,
         stabilityDelta: Double = 0.02
     ): SimulationState {
+        if (state.commandOrganizationId != "gar" || !state.hasMilitaryCommand) return state
         if (titleDe.isBlank()) return state
         val (billId, nextC) = state.nextId("bill")
         val bill = SenateBill(
@@ -114,6 +68,7 @@ object PoliticsNewsEngine {
      * Player lobbies Senate factions to boost support for GAR (costs private or GAR political budget).
      */
     fun lobbySenate(state: SimulationState, budget: Double): SimulationState {
+        if (state.commandOrganizationId != "gar" || !state.hasMilitaryCommand || !budget.isFinite()) return state
         if (budget <= 0.0 || state.gar.treasuryCash < budget) return state
         var s = AccountingEngine.postSimple(
             state,
@@ -147,6 +102,7 @@ object PoliticsNewsEngine {
         isGarSubsidiary: Boolean,
         primaryColorHex: Long = 0xFF38BDF8
     ): SimulationState {
+        if ((isGarSubsidiary && state.commandOrganizationId != "gar") || !initialCapital.isFinite()) return state
         if (name.isBlank() || ticker.isBlank() || initialCapital < 1_000_000.0) return state
         var s = state
         if (isGarSubsidiary) {
@@ -271,7 +227,7 @@ object PoliticsNewsEngine {
                     headlineDe = "${bill.titleDe}: ${resolved.status.labelDe}",
                     detailDe = "Abstimmungsergebnis im Galaktischen Senat: $votesFor Ja / $votesAgainst Nein."
                 )
-                s = s.copy(nextIdCounter = nextC, chronicle = (s.chronicle + chr).takeLast(500))
+                s = s.copy(nextIdCounter = nextC, chronicle = s.chronicle + chr)
             } else {
                 updatedBills += bill
             }
@@ -293,6 +249,7 @@ object PoliticsNewsEngine {
     }
 
     fun startResearchProject(state: SimulationState, projectId: String): SimulationState {
+        if (state.commandOrganizationId != "gar" || !state.hasMilitaryCommand) return state
         val proj = state.researchProjects.find { it.id == projectId && !it.isStarted && !it.isCompleted } ?: return state
         if (state.gar.treasuryCash < proj.costCredits) return state
         var s = AccountingEngine.postSimple(

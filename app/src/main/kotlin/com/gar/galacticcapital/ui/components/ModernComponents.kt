@@ -282,6 +282,8 @@ fun resolveVisualDrawable(assetVisualKey: String): Int = when (assetVisualKey) {
     "ship_lucrehulk" -> R.drawable.art_ship_lucrehulk
     "ship_gozanti" -> R.drawable.ship_gozanti
     "ship_arc170" -> R.drawable.art_fighter_arc170
+    "ship_v19" -> R.drawable.art_fighter_v19
+    "ship_laat_i" -> R.drawable.art_ship_laat_i
     "ship_ywing" -> R.drawable.ship_ywing
     "ship_jedi_fighter" -> R.drawable.ship_jedi_fighter
     "ship_starfighter" -> R.drawable.ship_starfighter
@@ -290,14 +292,14 @@ fun resolveVisualDrawable(assetVisualKey: String): Int = when (assetVisualKey) {
     "ship_freighter" -> R.drawable.ship_freighter
     "ship_cruiser" -> R.drawable.ship_cruiser
     "ship_frigate" -> R.drawable.ship_frigate
-    "planet_coruscant", "planet_ecumenopolis" -> R.drawable.art_planet_coruscant
-    "planet_kuat", "planet_industrial" -> R.drawable.art_planet_kuat
-    "planet_kamino", "planet_ocean" -> R.drawable.art_planet_kamino
-    "planet_geonosis", "planet_desert" -> R.drawable.art_planet_geonosis
+    "planet_coruscant" -> R.drawable.art_planet_coruscant
+    "planet_kuat" -> R.drawable.art_planet_kuat
+    "planet_kamino" -> R.drawable.art_planet_kamino
+    "planet_geonosis" -> R.drawable.art_planet_geonosis
     "station_orbital", "station_hq", "station_tower", "station_shipyard" -> R.drawable.station_orbital
     "emblem_gar", "logo_gar" -> R.drawable.art_logo_gar
     "emblem_cis", "logo_cis" -> R.drawable.emblem_cis
-    else -> R.drawable.ship_cruiser
+    else -> 0
 }
 
 @Composable
@@ -314,12 +316,17 @@ fun ShipArtwork(
             .background(GarColors.DeepNavy),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = resolveVisualDrawable(assetVisualKey)),
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        val artwork = resolveVisualDrawable(assetVisualKey)
+        if (artwork == 0) {
+            Text("Keine Abbildung", style = MaterialTheme.typography.labelSmall, color = GarColors.TextSecondary)
+        } else {
+            Image(
+                painter = painterResource(id = artwork),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 

@@ -66,9 +66,11 @@ object AccountingEngine {
         initialCash: Double,
         initialFleetAndFixedAssets: Double,
         divisions: List<CorporateDivision>,
-        dateFormatted: String
+        dateFormatted: String,
+        organizationId: String = "gar"
     ): GarCorporateState {
         val base = GarCorporateState(
+            companyId = organizationId,
             treasuryCash = 0.0,
             divisions = divisions,
             ledgerAccounts = defaultChartOfAccounts()
@@ -78,7 +80,7 @@ object AccountingEngine {
             id = "je_open_0",
             dayIndex = 0L,
             dateFormatted = dateFormatted,
-            descriptionDe = "Eröffnungsbilanz GAR (Gründung & Börsengang 22 VSY)",
+            descriptionDe = "Eröffnungsbilanz · ${organizationId.uppercase()}",
             categoryDe = "Eröffnung",
             lines = listOf(
                 JournalLine(ACC_CASH, debit = initialCash),

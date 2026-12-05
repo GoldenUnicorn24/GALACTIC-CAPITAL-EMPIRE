@@ -30,3 +30,10 @@ Eigene Android VectorDrawables (`*.xml`) für alle weiteren Schiffsklassen, Jäg
 - Alle oben aufgeführten WebP-Illustrationen und XML-Vektorgrafiken wurden speziell für dieses Projekt neu erstellt und sind frei von Drittanbieter-Stocklizenzen.
 - Keine Assets aus anderen Repositories wurden kopiert (das überprüfte Repository `GoldenUnicorn24/Troopmanager` enthält ausschließlich mittelalterliche Fantasy-Grafiken und war daher thematisch ungeeignet).
 - Material Icons werden über `androidx.compose.material:material-icons-extended` (Apache 2.0) eingebunden.
+
+## Ergänzungen für V1.2
+
+Die zwei unveränderten JPEG-Renderings stammen aus `GoldenUnicorn24/Jedi-Carrer` (Commit `659a907`). Die Modellseiten bestätigen A308 Digital und CC BY 4.0. Die Credits sind auch unter **Mehr → Einstellungen** erreichbar. Die Lizenzangabe bezieht sich auf die dokumentierten Modelle und deren Renderings. Marken und dargestellte Fahrzeugdesigns bleiben ihren jeweiligen Rechteinhabern zugeordnet.
+
+- `art_fighter_v19.jpg`, **V-19 Torrent Starfighter** von A308 Digital. [Modellquelle](https://sketchfab.com/3d-models/v-19-torrent-starfighter-67804739c036405faea16120d31bc65a) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- `art_ship_laat_i.jpg`, **LAAT/i Gunship** von A308 Digital. [Modellquelle](https://sketchfab.com/3d-models/laati-gunship-74dcce4616614706a5a14cc18f9e051f) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)

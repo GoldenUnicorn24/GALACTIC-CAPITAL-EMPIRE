@@ -16,6 +16,27 @@ object MatchingEngine {
 
     private const val COMMISSION_RATE = 0.001 // 0.1% brokerage fee
 
+    fun initializeExchange(state: SimulationState): SimulationState {
+        if (state.exchangeInitialized) return state
+        val maker = mutableMapOf<String, Long>()
+        val retail = mutableMapOf<String, Long>()
+        for ((id, company) in state.companies) {
+            val issued = (state.personal.holdings[id]?.shares ?: 0L) +
+                (state.gar.treasuryHoldings[id]?.shares ?: 0L) +
+                state.aiInvestors.values.sumOf { it.holdings[id] ?: 0L }
+            val unallocated = (company.totalShares - issued).coerceAtLeast(0L)
+            maker[id] = unallocated / 2
+            retail[id] = unallocated - maker.getValue(id)
+        }
+        // Old synthetic quotes are regenerated from funded accounts.
+        return state.copy(
+            exchangeInitialized = true,
+            marketMaker = state.marketMaker.copy(holdings = maker),
+            retailAccount = state.retailAccount.copy(holdings = retail),
+            openOrders = state.openOrders.filter { it.ownerType != OrderOwnerType.MARKET_MAKER && it.ownerType != OrderOwnerType.RETAIL_POOL }
+        )
+    }
+
     fun submitOrder(
         state: SimulationState,
         companyId: String,
@@ -30,7 +51,12 @@ object MatchingEngine {
         isShortSell: Boolean = false,
         leverage: Double = 1.0
     ): SimulationState {
-        if (quantity <= 0L) return state
+        if (quantity <= 0L || !leverage.isFinite() ||
+            listOfNotNull(limitPrice, triggerPrice, trailingPercent).any { !it.isFinite() || it <= 0.0 }) return state
+        if (type == OrderType.LIMIT && limitPrice == null) return state
+        if (ownerType == OrderOwnerType.GAR_TREASURY && state.commandOrganizationId != "gar") return state
+        if (ownerType == OrderOwnerType.MARKET_MAKER && ownerId != "market_maker" ||
+            ownerType == OrderOwnerType.RETAIL_POOL && ownerId != "retail_pool") return state
         val company = state.companies[companyId] ?: return state
         if (!company.isListed || company.isBankrupt) return state
 
@@ -152,7 +178,11 @@ object MatchingEngine {
                 if (side == OrderSide.BUY) (inv.cash - resCash) >= requiredCash
                 else ((inv.holdings[company.id] ?: 0L) - resShares) >= quantity
             }
-            OrderOwnerType.RETAIL_POOL, OrderOwnerType.MARKET_MAKER -> true
+            OrderOwnerType.RETAIL_POOL, OrderOwnerType.MARKET_MAKER -> {
+                val account = if (ownerType == OrderOwnerType.MARKET_MAKER) state.marketMaker else state.retailAccount
+                if (side == OrderSide.BUY) account.cash - resCash >= requiredCash
+                else (account.holdings[company.id] ?: 0L) - resShares >= quantity
+            }
         }
     }
 
@@ -162,51 +192,38 @@ object MatchingEngine {
      */
     fun ensureMarketMakerDepth(state: SimulationState, companyId: String): SimulationState {
         val company = state.companies[companyId] ?: return state
-        val existingBids = state.openOrders.count { it.companyId == companyId && it.side == OrderSide.BUY && it.type == OrderType.LIMIT && it.remainingQuantity > 0 }
-        val existingAsks = state.openOrders.count { it.companyId == companyId && it.side == OrderSide.SELL && it.type == OrderType.LIMIT && it.remainingQuantity > 0 }
-
-        if (existingBids >= 3 && existingAsks >= 3) return state
+        if (!company.isListed || company.isBankrupt) return state
+        val existing = state.openOrders.filter { it.companyId == companyId && it.type == OrderType.LIMIT }
+        val existingBids = existing.count { it.side == OrderSide.BUY }
+        val existingAsks = existing.count { it.side == OrderSide.SELL }
+        if (existingBids >= 4 && existingAsks >= 4) return state
 
         var nextCounter = state.nextIdCounter
         val additions = mutableListOf<Order>()
         val baseSpread = (company.volatility * 0.12).coerceIn(0.0015, 0.012)
         val baseQty = (company.freeFloatShares / 800L).coerceIn(250L, 12_000L)
-
+        val owner = "market_maker"
+        val ownerType = OrderOwnerType.MARKET_MAKER
+        var cash = state.marketMaker.cash - reservedCashFor(state, owner, ownerType)
+        var shares = (state.marketMaker.holdings[companyId] ?: 0L) - reservedSharesFor(state, owner, ownerType, companyId)
         for (level in 1..4) {
             val step = baseSpread * level
-            if (existingBids < 4) {
-                val id = "mm_${nextCounter++}"
-                additions += Order(
-                    id = id,
-                    companyId = companyId,
-                    ownerId = "market_maker",
-                    ownerType = OrderOwnerType.MARKET_MAKER,
-                    side = OrderSide.BUY,
-                    type = OrderType.LIMIT,
-                    quantity = baseQty * level,
-                    limitPrice = (company.currentPrice * (1.0 - step)).coerceAtLeast(0.10),
-                    createdDay = state.date.totalDaysElapsed
-                )
+            val bidPrice = (company.currentPrice * (1.0 - step)).coerceAtLeast(0.05)
+            val askPrice = company.currentPrice * (1.0 + step)
+            val buyQty = minOf(baseQty * level, (cash / (bidPrice * (1 + COMMISSION_RATE))).toLong())
+            val sellQty = minOf(baseQty * level, shares)
+            if (level > existingBids && buyQty > 0) {
+                additions += Order("mm_${nextCounter++}", companyId, owner, ownerType, OrderSide.BUY,
+                    OrderType.LIMIT, buyQty, limitPrice = bidPrice, createdDay = state.date.totalDaysElapsed)
+                cash -= buyQty * bidPrice * (1 + COMMISSION_RATE)
             }
-            if (existingAsks < 4) {
-                val id = "mm_${nextCounter++}"
-                additions += Order(
-                    id = id,
-                    companyId = companyId,
-                    ownerId = "market_maker",
-                    ownerType = OrderOwnerType.MARKET_MAKER,
-                    side = OrderSide.SELL,
-                    type = OrderType.LIMIT,
-                    quantity = baseQty * level,
-                    limitPrice = company.currentPrice * (1.0 + step),
-                    createdDay = state.date.totalDaysElapsed
-                )
+            if (level > existingAsks && sellQty > 0) {
+                additions += Order("mm_${nextCounter++}", companyId, owner, ownerType, OrderSide.SELL,
+                    OrderType.LIMIT, sellQty, limitPrice = askPrice, createdDay = state.date.totalDaysElapsed)
+                shares -= sellQty
             }
         }
-        return state.copy(
-            nextIdCounter = nextCounter,
-            openOrders = state.openOrders + additions
-        )
+        return state.copy(nextIdCounter = nextCounter, openOrders = state.openOrders + additions)
     }
 
     /**
@@ -277,7 +294,7 @@ object MatchingEngine {
             .sortedWith(
                 compareByDescending<Order> { if (it.type == OrderType.MARKET) Double.MAX_VALUE else (it.limitPrice ?: 0.0) }
                     .thenBy { it.createdDay }
-                    .thenBy { it.id }
+                    .thenBy { it.id.substringAfterLast('_').toLongOrNull() ?: Long.MAX_VALUE }
             ).toMutableList()
 
         val asks = ordersById.values
@@ -285,7 +302,7 @@ object MatchingEngine {
             .sortedWith(
                 compareBy<Order> { if (it.type == OrderType.MARKET) 0.0 else (it.limitPrice ?: Double.MAX_VALUE) }
                     .thenBy { it.createdDay }
-                    .thenBy { it.id }
+                    .thenBy { it.id.substringAfterLast('_').toLongOrNull() ?: Long.MAX_VALUE }
             ).toMutableList()
 
         var lastPrice = company.currentPrice
@@ -304,7 +321,7 @@ object MatchingEngine {
             if (sell.remainingQuantity <= 0L) { ai++; continue }
 
             // Prevent self-matching between the exact same non-MM owner
-            if (buy.ownerId == sell.ownerId && buy.ownerType != OrderOwnerType.MARKET_MAKER && buy.ownerType != OrderOwnerType.RETAIL_POOL) {
+            if (buy.ownerId == sell.ownerId && buy.ownerType == sell.ownerType) {
                 ai++; continue
             }
 
@@ -318,7 +335,10 @@ object MatchingEngine {
                 buy.type == OrderType.MARKET && sell.type == OrderType.LIMIT -> sell.limitPrice ?: lastPrice
                 sell.type == OrderType.MARKET && buy.type == OrderType.LIMIT -> buy.limitPrice ?: lastPrice
                 buy.type == OrderType.LIMIT && sell.type == OrderType.LIMIT -> {
-                    if (buy.createdDay <= sell.createdDay) buy.limitPrice ?: lastPrice else sell.limitPrice ?: lastPrice
+                    val priority = compareBy<Order> { it.createdDay }.thenBy {
+                        it.id.substringAfterLast('_').toLongOrNull() ?: Long.MAX_VALUE
+                    }
+                    if (priority.compare(buy, sell) <= 0) buy.limitPrice ?: lastPrice else sell.limitPrice ?: lastPrice
                 }
                 else -> lastPrice
             }.coerceAtLeast(0.05)
@@ -381,7 +401,7 @@ object MatchingEngine {
 
         // Unfilled market orders expire to avoid stale infinite-price orders
         val cleanedOrders = ordersById.values.filter { o ->
-            if (o.type == OrderType.MARKET && o.remainingQuantity > 0L) false
+            if (o.companyId == companyId && o.type == OrderType.MARKET && o.remainingQuantity > 0L) false
             else o.status == OrderStatus.OPEN || o.status == OrderStatus.PARTIAL
         }
 
@@ -468,7 +488,9 @@ object MatchingEngine {
                 val newH = inv.holdings + (company.id to ((inv.holdings[company.id] ?: 0L) + qty))
                 s = s.copy(aiInvestors = s.aiInvestors + (inv.id to inv.copy(cash = inv.cash - gross - fee, holdings = newH)))
             }
-            OrderOwnerType.RETAIL_POOL, OrderOwnerType.MARKET_MAKER -> Unit
+            OrderOwnerType.RETAIL_POOL, OrderOwnerType.MARKET_MAKER -> {
+                s = settleMarketParticipant(s, buy.ownerType, company.id, qty, -gross - fee) ?: return null
+            }
         }
 
         // Verify & apply SELLER
@@ -553,10 +575,24 @@ object MatchingEngine {
                 val newH = if (rem > 0L) inv.holdings + (company.id to rem) else inv.holdings - company.id
                 s = s.copy(aiInvestors = s.aiInvestors + (inv.id to inv.copy(cash = inv.cash + gross - fee, holdings = newH)))
             }
-            OrderOwnerType.RETAIL_POOL, OrderOwnerType.MARKET_MAKER -> Unit
+            OrderOwnerType.RETAIL_POOL, OrderOwnerType.MARKET_MAKER -> {
+                s = settleMarketParticipant(s, sell.ownerType, company.id, -qty, gross - fee) ?: return null
+            }
         }
 
-        return s
+        return s.copy(brokerageFees = s.brokerageFees + 2 * fee)
+    }
+
+    private fun settleMarketParticipant(
+        state: SimulationState, type: OrderOwnerType, companyId: String, deltaShares: Long, deltaCash: Double
+    ): SimulationState? {
+        val marketMaker = type == OrderOwnerType.MARKET_MAKER
+        val original = if (marketMaker) state.marketMaker else state.retailAccount
+        val cash = original.cash + deltaCash
+        val shares = (original.holdings[companyId] ?: 0L) + deltaShares
+        if (!cash.isFinite() || cash < 0.0 || shares < 0L) return null
+        val updated = original.copy(cash = cash, holdings = original.holdings + (companyId to shares))
+        return if (marketMaker) state.copy(marketMaker = updated) else state.copy(retailAccount = updated)
     }
 
     fun closeShortPosition(state: SimulationState, shortId: String): SimulationState {
@@ -614,7 +650,10 @@ object MatchingEngine {
         discountOrPremiumPercent: Double = 0.02
     ): SimulationState {
         val company = state.companies[companyId] ?: return state
-        if (quantity < 1_000L) return state
+        if (quantity < 1_000L || !company.isListed || company.isBankrupt ||
+            !discountOrPremiumPercent.isFinite() || discountOrPremiumPercent !in 0.0..0.25 ||
+            ownerType !in setOf(OrderOwnerType.PLAYER_PRIVATE, OrderOwnerType.GAR_TREASURY) ||
+            (ownerType == OrderOwnerType.GAR_TREASURY && state.commandOrganizationId != "gar")) return state
         val otcPrice = if (side == OrderSide.BUY) {
             company.currentPrice * (1.0 + discountOrPremiumPercent)
         } else {
@@ -622,9 +661,11 @@ object MatchingEngine {
         }
         val (buyId, c1) = state.nextId("otc_b")
         val (sellId, c2) = state.copy(nextIdCounter = c1).nextId("otc_s")
-        val buyOrder = Order(buyId, companyId, if (side == OrderSide.BUY) "player" else "otc_desk", if (side == OrderSide.BUY) ownerType else OrderOwnerType.MARKET_MAKER, OrderSide.BUY, OrderType.LIMIT, quantity, limitPrice = otcPrice, createdDay = state.date.totalDaysElapsed)
-        val sellOrder = Order(sellId, companyId, if (side == OrderSide.SELL) "player" else "otc_desk", if (side == OrderSide.SELL) ownerType else OrderOwnerType.MARKET_MAKER, OrderSide.SELL, OrderType.LIMIT, quantity, limitPrice = otcPrice, createdDay = state.date.totalDaysElapsed)
+        val buyOrder = Order(buyId, companyId, if (side == OrderSide.BUY) "player" else "market_maker", if (side == OrderSide.BUY) ownerType else OrderOwnerType.MARKET_MAKER, OrderSide.BUY, OrderType.LIMIT, quantity, limitPrice = otcPrice, createdDay = state.date.totalDaysElapsed)
+        val sellOrder = Order(sellId, companyId, if (side == OrderSide.SELL) "player" else "market_maker", if (side == OrderSide.SELL) ownerType else OrderOwnerType.MARKET_MAKER, OrderSide.SELL, OrderType.LIMIT, quantity, limitPrice = otcPrice, createdDay = state.date.totalDaysElapsed)
 
+        if (!canSubmitOrder(state, company, buyOrder.ownerId, buyOrder.ownerType, OrderSide.BUY, quantity, otcPrice, false, 1.0) ||
+            !canSubmitOrder(state, company, sellOrder.ownerId, sellOrder.ownerType, OrderSide.SELL, quantity, otcPrice, false, 1.0)) return state
         val settled = settleTrade(state.copy(nextIdCounter = c2), company, buyOrder, sellOrder, quantity, otcPrice)
             ?: return state
         val (trId, c3) = settled.nextId("trd")
@@ -652,10 +693,41 @@ object MatchingEngine {
     /**
      * Corporate Actions for GAR: Dividend payout, Stock Split, Capital Increase, Share Buyback.
      */
+    /** Returns the credited sellers only if the entire tender can settle. */
+    internal fun settleTenderSellers(state: SimulationState, companyId: String, shares: Long, price: Double): SimulationState? {
+        var outstanding = shares
+        var result = state
+        val participants = listOf("market_maker" to OrderOwnerType.MARKET_MAKER, "retail_pool" to OrderOwnerType.RETAIL_POOL)
+        for ((id, type) in participants) {
+            val account = if (type == OrderOwnerType.MARKET_MAKER) result.marketMaker else result.retailAccount
+            val offered = ((account.holdings[companyId] ?: 0L) - reservedSharesFor(result, id, type, companyId)).coerceAtLeast(0)
+            val filled = minOf(outstanding, offered)
+            if (filled > 0) result = settleMarketParticipant(result, type, companyId, -filled, filled * price) ?: return null
+            outstanding -= filled
+        }
+        for (investor in state.aiInvestors.values) {
+            if (outstanding == 0L) break
+            val held = investor.holdings[companyId] ?: 0L
+            val available = (held - reservedSharesFor(result, investor.id, OrderOwnerType.AI_INVESTOR, companyId)).coerceAtLeast(0)
+            val filled = minOf(outstanding, available)
+            if (filled == 0L) continue
+            val updated = investor.copy(cash = investor.cash + filled * price, holdings = investor.holdings + (companyId to held - filled))
+            result = result.copy(aiInvestors = result.aiInvestors + (investor.id to updated))
+            outstanding -= filled
+        }
+        return result.takeIf { outstanding == 0L }
+    }
+
     fun executeGarDividend(state: SimulationState, dividendPerShare: Double): SimulationState {
         val gar = state.garCompany() ?: return state
-        if (dividendPerShare <= 0.0) return state
-        val totalPayout = gar.totalShares * dividendPerShare
+        if (state.commandOrganizationId != "gar" || !dividendPerShare.isFinite() || dividendPerShare <= 0.0) return state
+        val makerShares = state.marketMaker.holdings["gar"] ?: 0L
+        val retailShares = state.retailAccount.holdings["gar"] ?: 0L
+        val treasuryShares = state.gar.treasuryHoldings["gar"]?.shares ?: 0L
+        val allShares = makerShares + retailShares + treasuryShares + (state.personal.holdings["gar"]?.shares ?: 0L) +
+            state.aiInvestors.values.sumOf { it.holdings["gar"] ?: 0L }
+        if (allShares != gar.totalShares) return state
+        val totalPayout = (gar.totalShares - treasuryShares) * dividendPerShare
         if (state.gar.treasuryCash < totalPayout) return state
 
         var s = AccountingEngine.postSimple(
@@ -682,13 +754,23 @@ object MatchingEngine {
                 trustInPlayer = (inv.trustInPlayer + 0.03).coerceAtMost(1.0)
             ) else inv
         }
-        return s.copy(aiInvestors = updatedAi)
+        return s.copy(
+            aiInvestors = updatedAi,
+            marketMaker = s.marketMaker.copy(cash = s.marketMaker.cash + makerShares * dividendPerShare),
+            retailAccount = s.retailAccount.copy(cash = s.retailAccount.cash + retailShares * dividendPerShare)
+        )
     }
 
     fun executeGarStockSplit(state: SimulationState, ratio: Int): SimulationState {
-        if (ratio < 2 || ratio > 10) return state
+        if (state.commandOrganizationId != "gar" || ratio !in 2..10) return state
         val gar = state.garCompany() ?: return state
+        if (gar.totalShares > Long.MAX_VALUE / ratio ||
+            state.openOrders.any { it.companyId == "gar" && it.quantity > Long.MAX_VALUE / ratio }) return state
         val updatedGar = gar.copy(
+            candles = gar.candles.map { it.copy(open = it.open / ratio, high = it.high / ratio, low = it.low / ratio,
+                close = it.close / ratio, volume = it.volume * ratio) },
+            dayVolume = gar.dayVolume * ratio,
+            totalMarketVolume = gar.totalMarketVolume * ratio,
             totalShares = gar.totalShares * ratio,
             freeFloatShares = gar.freeFloatShares * ratio,
             currentPrice = gar.currentPrice / ratio,
@@ -712,16 +794,35 @@ object MatchingEngine {
         return state.copy(
             companies = state.companies + ("gar" to updatedGar),
             personal = updatedPersonal,
-            aiInvestors = updatedAi
+            aiInvestors = updatedAi,
+            marketMaker = state.marketMaker.copy(holdings = state.marketMaker.holdings + ("gar" to (state.marketMaker.holdings["gar"] ?: 0L) * ratio)),
+            retailAccount = state.retailAccount.copy(holdings = state.retailAccount.holdings + ("gar" to (state.retailAccount.holdings["gar"] ?: 0L) * ratio)),
+            gar = state.gar.copy(treasuryHoldings = state.gar.treasuryHoldings.mapValues { (id, holding) ->
+                if (id == "gar") holding.copy(shares = holding.shares * ratio, averageCostBasis = holding.averageCostBasis / ratio) else holding
+            }),
+            openOrders = state.openOrders.map {
+                if (it.companyId == "gar") it.copy(quantity = it.quantity * ratio, filledQuantity = it.filledQuantity * ratio,
+                    limitPrice = it.limitPrice?.div(ratio), triggerPrice = it.triggerPrice?.div(ratio),
+                    trailingAnchorPrice = it.trailingAnchorPrice?.div(ratio)) else it
+            },
+            shortPositions = state.shortPositions.map {
+                if (it.companyId == "gar") it.copy(quantity = it.quantity * ratio, entryPrice = it.entryPrice / ratio) else it
+            },
+            marginPositions = state.marginPositions.map {
+                if (it.companyId == "gar") it.copy(quantity = it.quantity * ratio, entryPrice = it.entryPrice / ratio) else it
+            }
         )
     }
 
     fun executeGarCapitalIncrease(state: SimulationState, newShares: Long, issuePrice: Double): SimulationState {
-        if (newShares <= 0L || issuePrice <= 0.1) return state
+        if (state.commandOrganizationId != "gar" || newShares <= 0L || !issuePrice.isFinite() || issuePrice <= 0.1) return state
         val gar = state.garCompany() ?: return state
         val proceeds = newShares * issuePrice
-        var s = AccountingEngine.postSimple(
-            state,
+        if (!proceeds.isFinite() || newShares > Long.MAX_VALUE - gar.totalShares ||
+            state.retailAccount.cash - reservedCashFor(state, "retail_pool", OrderOwnerType.RETAIL_POOL) < proceeds) return state
+        var s = settleMarketParticipant(state, OrderOwnerType.RETAIL_POOL, "gar", newShares, -proceeds) ?: return state
+        s = AccountingEngine.postSimple(
+            s,
             debitAccount = AccountingEngine.ACC_CASH,
             creditAccount = AccountingEngine.ACC_SHARE_CAPITAL,
             amount = proceeds,
@@ -737,11 +838,12 @@ object MatchingEngine {
 
     fun executeGarShareBuyback(state: SimulationState, sharesToRetire: Long): SimulationState {
         val gar = state.garCompany() ?: return state
-        if (sharesToRetire <= 0L || sharesToRetire >= gar.freeFloatShares) return state
+        if (state.commandOrganizationId != "gar" || sharesToRetire <= 0L || sharesToRetire >= gar.freeFloatShares) return state
         val cost = sharesToRetire * gar.currentPrice
         if (state.gar.treasuryCash < cost) return state
+        val sellers = settleTenderSellers(state, "gar", sharesToRetire, gar.currentPrice) ?: return state
         var s = AccountingEngine.postSimple(
-            state,
+            sellers,
             debitAccount = AccountingEngine.ACC_SHARE_CAPITAL,
             creditAccount = AccountingEngine.ACC_CASH,
             amount = cost,
@@ -760,6 +862,7 @@ object MatchingEngine {
      * Player private capital injection into GAR (strictly booked in both private and GAR ledger).
      */
     fun injectPrivateCapitalIntoGar(state: SimulationState, amount: Double): SimulationState {
+        if (state.commandOrganizationId != "gar" || !amount.isFinite()) return state
         if (amount <= 0.0 || state.personal.cash < amount) return state
         val gar = state.garCompany() ?: return state
         val newShares = (amount / gar.currentPrice).toLong().coerceAtLeast(1L)

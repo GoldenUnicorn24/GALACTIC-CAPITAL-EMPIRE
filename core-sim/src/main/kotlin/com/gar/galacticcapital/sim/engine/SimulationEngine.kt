@@ -19,14 +19,14 @@ object SimulationEngine {
     }
 
     fun newGame(config: StartConfiguration = StartConfiguration(), slotName: String = "Kampagne 22 VSY"): SimulationState {
-        return SeedWorldBuilder.createNewWorld(config, slotName)
+        return MatchingEngine.initializeExchange(SeedWorldBuilder.createNewWorld(config, slotName))
     }
 
     /**
      * Advances the entire galaxy by 1 deterministic standard day.
      */
     fun stepDay(state: SimulationState): SimulationState {
-        var s = state.copy(date = state.date.advanceDays(1))
+        var s = state.copy(date = state.date.advanceDays(1), rng = state.rng.copy())
         val day = s.date.totalDaysElapsed
 
         // 1. Automated Trading Strategies & Conditional Orders
@@ -45,6 +45,7 @@ object SimulationEngine {
 
         // 5. Fleet, Shipyards, Build Queues, Defense Contracts & Auctions
         s = FleetIndustryEngine.tickDailyFleetAndIndustry(s)
+        s = ProductEngine.tick(s)
 
         // 6. Trade Routes, Logistics & Warehouses
         s = TradeLogisticsEngine.tickDailyTrade(s)
@@ -88,13 +89,27 @@ object SimulationEngine {
     fun migrateIfNeeded(state: SimulationState): SimulationState {
         val mergedAccounts = AccountingEngine.defaultChartOfAccounts().toMutableMap()
         state.gar.ledgerAccounts.forEach { (k, v) -> mergedAccounts[k] = v }
-        return state.copy(
-            schemaVersion = 2,
+        val ships = if (state.schemaVersion >= 3) state.ships else state.ships.mapValues { (_, ship) ->
+            val spec = state.shipClasses[ship.classId]
+            if (ship.isPlayerControlled && spec != null && spec.factionOrigin != FactionId.INDEPENDENT &&
+                ProcurementPolicy.bloc(spec.factionOrigin) != ProcurementPolicy.bloc(ship.ownerFaction)) {
+                ship.copy(legacyPossession = true)
+            } else ship
+        }
+        return MatchingEngine.initializeExchange(state.copy(
+            schemaVersion = 3,
+            ships = ships,
             gar = state.gar.copy(ledgerAccounts = mergedAccounts)
-        )
+        ))
     }
 
     fun exportToJson(state: SimulationState): String = json.encodeToString(state)
 
-    fun importFromJson(payload: String): SimulationState = migrateIfNeeded(json.decodeFromString(payload))
+    fun importFromJson(payload: String): SimulationState {
+        val source = json.parseToJsonElement(payload).let { it as kotlinx.serialization.json.JsonObject }
+        val version = (source["schemaVersion"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 1
+        require(version in 1..3) { "Unbekannte Spielstandversion." }
+        val result = json.decodeFromString<SimulationState>(payload).copy(schemaVersion = version)
+        return migrateIfNeeded(if (version < 3) result.copy(llmConfig = result.llmConfig.copy(enabled = false)) else result)
+    }
 }

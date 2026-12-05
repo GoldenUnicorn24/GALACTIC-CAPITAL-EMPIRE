@@ -85,7 +85,9 @@ data class ShipInstance(
     val modernizationLevel: Int = 0,
     val leasedToCompanyId: String? = null,
     val dailyLeaseIncome: Double = 0.0,
-    val serviceHistory: List<String> = emptyList()
+    val serviceHistory: List<String> = emptyList(),
+    val ownerOrganizationId: String = if (ownerFaction == FactionId.GAR) "gar" else ownerFaction.shortCode.lowercase(),
+    val legacyPossession: Boolean = false
 )
 
 @Serializable
@@ -98,7 +100,11 @@ data class Fleet(
     val shipIds: List<String> = emptyList(),
     val groundTroopRegiments: Int = 0,
     val morale: Double = 0.85,
-    val missionDe: String = "Bereitschaft"
+    val missionDe: String = "Bereitschaft",
+    val organizationId: String = if (factionId == FactionId.GAR) "gar" else factionId.shortCode.lowercase(),
+    val travelDestinationId: String? = null,
+    val travelArrivalDay: Long? = null,
+    val groundProducts: Map<String, Int> = emptyMap()
 )
 
 @Serializable
@@ -132,7 +138,10 @@ data class ShipBuildOrder(
     val qualityGrade: Double = 0.92,
     val isDelayed: Boolean = false,
     val delayReasonDe: String? = null,
-    val startedDay: Long
+    val startedDay: Long,
+    val organizationId: String = "gar",
+    val ownerFaction: FactionId = FactionId.GAR,
+    val destinationFleetId: String? = "fleet_1"
 )
 
 @Serializable
@@ -143,7 +152,9 @@ data class ShipAuctionListing(
     val sellerName: String,
     val condition: Double,
     val askingPrice: Double,
-    val expiresDay: Long
+    val expiresDay: Long,
+    val sellerFaction: FactionId? = null,
+    val sellerCompanyId: String? = null
 )
 
 @Serializable
@@ -193,4 +204,14 @@ data class BattleRecord(
     val planetConquered: Boolean,
     val marketSentimentImpact: Double,
     val summaryDe: String
+)
+
+@Serializable
+data class ShipConstructionLicense(
+    val classId: String,
+    val organizationId: String,
+    val issuerCompanyId: String,
+    val shipyardId: String,
+    val validFromDay: Long,
+    val validThroughDay: Long
 )

@@ -82,7 +82,7 @@ class SimulationCoreTest {
     }
 
     @Test
-    fun `shipbuilding uses WIP accounting consumes resources and moves KDY via organic matched trades`() {
+    fun `shipbuilding uses WIP accounting consumes resources and pays KDY for pending delivery`() {
         var s = SimulationEngine.newGame()
         val steelBefore = s.commodities.getValue(CommodityType.DURASTEEL).garInventory
         val garCashBefore = s.gar.treasuryCash
@@ -103,7 +103,8 @@ class SimulationCoreTest {
         val tradesAfter = s.tradeHistory.count { it.companyId == "kdy" }
 
         assertEquals(2, s.buildOrders.size)
-        assertTrue(kdyAfter.quarterlyRevenue > kdyBefore.quarterlyRevenue)
+        assertEquals(kdyBefore.quarterlyRevenue, kdyAfter.quarterlyRevenue, 0.01)
+        assertEquals(kdyBefore.cash + s.buildOrders.last().totalContractPrice, kdyAfter.cash, 0.01)
         assertTrue(kdyAfter.contractBacklog > kdyBefore.contractBacklog)
         assertTrue(tradesAfter > tradesBefore, "KDY-Kursbewegung muss durch echte gematchte Orders entstehen")
         assertTrue(AccountingEngine.verifyBalanceSheetInvariant(s.gar))
@@ -117,7 +118,7 @@ class SimulationCoreTest {
 
     @Test
     fun `battle writes off destroyed ships pays insurance and moves GAR via matched trades`() {
-        var s = SimulationEngine.newGame()
+        var s = SimulationEngine.newGame(StartConfiguration(gameMode = GameMode.SANDBOX))
         s = FinancialMarketsEngine.insureShip(s, "ship_gar_1")
         val tradesBefore = s.tradeHistory.count { it.companyId == "gar" }
 
@@ -165,12 +166,16 @@ class SimulationCoreTest {
 
         // 5. Protect trade route & resolve battle
         s = TradeLogisticsEngine.createTradeRoute(s, "kuat", "coruscant", CommodityType.DURASTEEL, 300.0, "fleet_1")
-        s = BattleEngine.resolveBattle(s, "Schlacht von Christophsis", "christophsis", BattleDomain.SPACE, "fleet_1", "fleet_cis_1")
+        s = FleetIndustryEngine.dispatchFleet(s, "fleet_1", "geonosis")
+        val arrival = requireNotNull(s.fleets.getValue("fleet_1").travelArrivalDay)
+        s = SimulationEngine.stepDays(s, (arrival - s.date.totalDaysElapsed).toInt())
+        s = BattleEngine.resolveBattle(s, "Schlacht von Geonosis", "geonosis", BattleDomain.SPACE, "fleet_1", "fleet_cis_1")
+        assertEquals(1, s.battles.size)
 
         // 6. Publish public report -> AI reacts & trades
         val lastTradeIdBeforeNews = s.tradeHistory.lastOrNull()?.id
         s = PoliticsNewsEngine.publishPlayerReport(s, "GAR meldet Rekordgewinn und Flottenausbau", "Erfolgreiche Expansion und starkes Wachstum.", NewsCategory.QUARTERLY_REPORT, VisibilityLevel.PUBLIC, listOf("gar"))
-        assertNotEquals(lastTradeIdBeforeNews, s.tradeHistory.lastOrNull()?.id, "KI muss auf öffentlichen Bericht mit echten Trades reagieren")
+        assertEquals(lastTradeIdBeforeNews, s.tradeHistory.lastOrNull()?.id, "Eine unbestätigte Eigenmeldung darf keinen Trade auslösen")
 
         // 7. Verify Bilanz/GuV & lossless Save/Load
         assertTrue(AccountingEngine.verifyBalanceSheetInvariant(s.gar))

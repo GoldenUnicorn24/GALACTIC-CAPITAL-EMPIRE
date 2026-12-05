@@ -3,6 +3,8 @@ package com.gar.galacticcapital.ui.navigation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.gar.galacticcapital.sim.model.OrderSide
 
@@ -29,6 +31,8 @@ sealed class AppRoute(val titleDe: String, val parentTab: AppTab) {
 
     // Military Sub-Routes
     data class ShipDetail(val shipId: String) : AppRoute("Schiffsakte", AppTab.MILITAER)
+    data class CareerWizard(val sandbox: Boolean = false) : AppRoute(if (sandbox) "Sandbox" else "Neue Karriere", AppTab.START)
+    data object CareerProfile : AppRoute("Charakter und Corporations", AppTab.START)
     data object ShipBuildWizard : AppRoute("Schiff bauen", AppTab.MILITAER)
     data object Shipyards : AppRoute("Werften & Bau", AppTab.MILITAER)
     data object Battles : AppRoute("Schlachten & Radar", AppTab.MILITAER)
@@ -76,6 +80,18 @@ class AppNavigator(initialRoute: AppRoute = AppRoute.TabStart) {
         }
     }
 
+    fun resetToStart() = selectTab(AppTab.START)
+
+    internal fun savedRoutes(): List<String> = _backStack.map {
+        when (it) {
+            is AppRoute.CareerWizard -> "career/${it.sandbox}"
+            is AppRoute.StockDetail -> "stock/${it.companyId}"
+            is AppRoute.OrderTicket -> "order/${it.companyId}/${it.side.name}"
+            is AppRoute.ShipDetail -> "ship/${it.shipId}"
+            else -> it.javaClass.simpleName
+        }
+    }
+
     fun popBack(): Boolean {
         return if (_backStack.size > 1) {
             _backStack.removeAt(_backStack.lastIndex)
@@ -84,5 +100,35 @@ class AppNavigator(initialRoute: AppRoute = AppRoute.TabStart) {
     }
 }
 
+private val fixedRoutes = listOf(
+    AppRoute.TabStart, AppRoute.TabMarket, AppRoute.TabMilitary, AppRoute.TabEconomy, AppRoute.TabMore,
+    AppRoute.PortfolioAndOrders, AppRoute.CareerProfile, AppRoute.ShipBuildWizard, AppRoute.Shipyards,
+    AppRoute.Battles, AppRoute.ShipCatalogAndMarket, AppRoute.GarAccounting, AppRoute.GalaxyAndTrade,
+    AppRoute.Commodities, AppRoute.AdditionalMarkets, AppRoute.BankingAndMa, AppRoute.NewsAndReports,
+    AppRoute.CommandStaff, AppRoute.Shareholders, AppRoute.SenateAndResearch, AppRoute.Chronicle,
+    AppRoute.SavesAndCampaign, AppRoute.WorldEditor, AppRoute.Settings
+).associateBy { it.javaClass.simpleName }
+
+private val navigatorSaver = listSaver<AppNavigator, String>(
+    save = { it.savedRoutes() },
+    restore = { keys ->
+        val routes = keys.mapNotNull { key ->
+            val parts = key.split('/')
+            when (parts.first()) {
+                "career" -> AppRoute.CareerWizard(parts.getOrNull(1) == "true")
+                "stock" -> parts.getOrNull(1)?.let { AppRoute.StockDetail(it) }
+                "ship" -> parts.getOrNull(1)?.let { AppRoute.ShipDetail(it) }
+                "order" -> OrderSide.entries.firstOrNull { it.name == parts.getOrNull(2) }?.let { side ->
+                    parts.getOrNull(1)?.let { id -> AppRoute.OrderTicket(id, side) }
+                }
+                else -> fixedRoutes[key]
+            }
+        }
+        AppNavigator(routes.firstOrNull() ?: AppRoute.TabStart).apply {
+            routes.drop(1).forEach(::navigate)
+        }
+    }
+)
+
 @Composable
-fun rememberAppNavigator(): AppNavigator = remember { AppNavigator(AppRoute.TabStart) }
+fun rememberAppNavigator(): AppNavigator = rememberSaveable(saver = navigatorSaver) { AppNavigator() }

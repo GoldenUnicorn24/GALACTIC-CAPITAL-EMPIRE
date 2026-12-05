@@ -29,7 +29,7 @@ fun StartScreen(
     onDismissOnboarding: () -> Unit,
     navigator: AppNavigator
 ) {
-    val garComp = state.garCompany()
+    val garComp = state.garCompany()?.takeIf { state.commandOrganizationId == "gar" && state.career?.activeCompanyId == null }
     val garPrice = garComp?.currentPrice ?: 100.0
     val garChangePct = garComp?.dayChangePercent ?: 0.0
     var chartRange by remember { mutableIntStateOf(30) } // 7, 30, 90, 180
@@ -39,13 +39,35 @@ fun StartScreen(
     }
     val garIndicators = remember(garCandles) { MatchingEngine.computeTechnicalIndicators(garCandles) }
     val activeShips = state.ships.values.count { it.isPlayerControlled && it.status == ShipStatus.ACTIVE }
-    val buildingShips = state.buildOrders.size
+    val buildingShips = state.buildOrders.count { it.organizationId == state.commandOrganizationId }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        item {
+            SurfaceCard {
+                val career = state.career
+                val company = career?.companies?.firstOrNull { it.id == career.activeCompanyId }
+                Text(company?.charter?.name ?: career?.player?.name ?: "Galactic Capital Empire", style = MaterialTheme.typography.headlineSmall)
+                Text(state.commandFaction.displayNameDe, style = MaterialTheme.typography.bodyMedium)
+                val listing = company?.let { state.companies[it.id] }
+                if (listing != null) {
+                    TextButton(onClick = { navigator.navigate(AppRoute.StockDetail(listing.id)) }) {
+                        Text("${listing.ticker} · ${fmtPrice(listing.currentPrice)}")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (career != null) TextButton({ navigator.navigate(AppRoute.CareerProfile) }) { Text("Charakter & Firmen") }
+                    TextButton({ navigator.navigate(AppRoute.SavesAndCampaign) }) { Text("Spielstände") }
+                }
+                if (career == null) {
+                    PrimaryActionButton("Neue Karriere", { navigator.navigate(AppRoute.CareerWizard()) }, modifier = Modifier.fillMaxWidth())
+                    TextButton({ navigator.navigate(AppRoute.CareerWizard(true)) }) { Text("Sandbox") }
+                }
+            }
+        }
         if (showOnboarding) {
             item {
                 OnboardingCard(onDismiss = onDismissOnboarding)
@@ -53,7 +75,7 @@ fun StartScreen(
         }
 
         // HERO: GAR-Aktie (Heart of the application!)
-        item {
+        if (garComp != null) item {
             SurfaceCard(onClick = { navigator.navigate(AppRoute.StockDetail("gar")) }) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -114,12 +136,12 @@ fun StartScreen(
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatTile(
-                    label = "GAR-Kasse",
-                    value = fmtCredits(state.gar.treasuryCash),
+                    label = "Organisationskasse",
+                    value = fmtCredits(state.organizationAccount(state.career?.activeCompanyId ?: state.commandOrganizationId)?.treasuryCash ?: 0.0),
                     subtitle = "Konzernliquidität",
                     valueColor = GarColors.HoloBlue,
                     modifier = Modifier.weight(1f),
-                    onClick = { navigator.navigate(AppRoute.GarAccounting) }
+                    onClick = { navigator.navigate(if (state.career != null) AppRoute.CareerProfile else AppRoute.GarAccounting) }
                 )
                 StatTile(
                     label = "Privatvermögen",
@@ -161,7 +183,7 @@ fun StartScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PrimaryActionButton(
                         text = "Aktie handeln",
-                        onClick = { navigator.navigate(AppRoute.OrderTicket("gar", OrderSide.BUY)) },
+                        onClick = { navigator.selectTab(com.gar.galacticcapital.ui.navigation.AppTab.BOERSE) },
                         modifier = Modifier.weight(1f),
                         icon = Icons.Default.ShowChart
                     )

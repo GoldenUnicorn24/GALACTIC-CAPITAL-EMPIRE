@@ -95,6 +95,7 @@ object CommandStaffEngine {
      * Executes a staff recommendation strictly through validated SimulationEngine methods.
      */
     fun executeRecommendation(state: SimulationState, recId: String): SimulationState {
+        if (state.commandOrganizationId != "gar" || !state.hasMilitaryCommand) return state
         val rec = state.staffRecommendations.find { it.id == recId && !it.isExecuted } ?: return state
         var s = when (rec.actionType) {
             "REPAIR_SHIP" -> {
@@ -118,6 +119,7 @@ object CommandStaffEngine {
     }
 
     fun toggleAdvisorDelegation(state: SimulationState, role: StaffRole): SimulationState {
+        if (state.commandOrganizationId != "gar" || !state.hasMilitaryCommand) return state
         return state.copy(
             staff = state.staff.map {
                 if (it.role == role) it.copy(delegatedAuthorityEnabled = !it.delegatedAuthorityEnabled) else it

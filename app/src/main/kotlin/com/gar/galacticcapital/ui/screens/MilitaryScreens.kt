@@ -9,6 +9,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.gar.galacticcapital.sim.engine.ProcurementPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -42,7 +44,7 @@ fun MilitaryHubScreen(
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatTile("Aktive Flotte", "${playerShips.size} Schiffe", subtitle = if (damagedCount > 0) "$damagedCount beschädigt" else "Alle einsatzbereit", modifier = Modifier.weight(1f))
-                StatTile("Im Bau", "${state.buildOrders.size} Aufträge", subtitle = "${state.shipyards.values.count { it.isGarOwned }} GAR-Werften", valueColor = GarColors.WarningAmber, modifier = Modifier.weight(1f))
+                StatTile("Im Bau", "${state.buildOrders.count { it.organizationId == state.commandOrganizationId }} Aufträge", subtitle = state.commandFaction.shortCode, valueColor = GarColors.WarningAmber, modifier = Modifier.weight(1f))
             }
         }
 
@@ -63,12 +65,12 @@ fun MilitaryHubScreen(
             }
         }
 
-        item { SectionHeading("Aktive GAR-Schiffe (${playerShips.size})") }
+        item { SectionHeading("Eigene Schiffe (${playerShips.size})") }
         items(playerShips, key = { it.id }) { ship ->
             val spec = state.shipClasses[ship.classId]
             SurfaceCard(onClick = { navigator.navigate(AppRoute.ShipDetail(ship.id)) }) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ShipArtwork(spec?.assetVisualKey ?: "ship_cruiser", ship.name, modifier = Modifier.width(104.dp), height = 66.dp)
+                    ShipArtwork(spec?.assetVisualKey ?: "unknown", ship.name, modifier = Modifier.width(104.dp), height = 66.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(ship.name, style = MaterialTheme.typography.titleSmall, color = GarColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(spec?.name ?: ship.classId, style = MaterialTheme.typography.bodySmall, color = GarColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -98,6 +100,7 @@ fun ShipDetailScreen(
     vm: GameViewModel,
     navigator: AppNavigator
 ) {
+    var fleetTarget by rememberSaveable(shipId) { mutableStateOf("") }
     val ship = state.ships[shipId] ?: return
     val spec = state.shipClasses[ship.classId]
     var showScrapConfirm by remember { mutableStateOf(false) }
@@ -107,8 +110,20 @@ fun ShipDetailScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        val fleetsAtShip = state.fleets.values.filter {
+            it.organizationId == state.commandOrganizationId && it.locationPlanetId == ship.locationPlanetId &&
+                it.travelDestinationId == null && it.id != ship.fleetId
+        }
+        if (fleetsAtShip.isNotEmpty()) item {
+            SurfaceCard {
+                Choice("Andere Flotte", fleetTarget, fleetsAtShip.map { it.id },
+                    { state.fleets[it]?.name ?: "Auswählen" }) { fleetTarget = it }
+                OutlinedButton(onClick = { vm.assignShipToFleet(ship.id, fleetTarget) },
+                    enabled = fleetsAtShip.any { it.id == fleetTarget }) { Text("Schiff zuweisen") }
+            }
+        }
         item {
-            ShipArtwork(spec?.assetVisualKey ?: "ship_cruiser", ship.name, modifier = Modifier.fillMaxWidth(), height = 175.dp)
+            ShipArtwork(spec?.assetVisualKey ?: "unknown", ship.name, modifier = Modifier.fillMaxWidth(), height = 175.dp)
         }
 
         item {
@@ -188,11 +203,12 @@ fun ShipBuildWizardScreen(
     vm: GameViewModel,
     navigator: AppNavigator
 ) {
-    var step by remember { mutableIntStateOf(1) }
-    var search by remember { mutableStateOf("") }
-    var selectedClassId by remember { mutableStateOf("venator_mk1") }
-    var selectedYardId by remember { mutableStateOf("sy_kdy_kuat") }
-    var customName by remember { mutableStateOf("RAS Resolute") }
+    var step by rememberSaveable { mutableIntStateOf(1) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var showLocked by rememberSaveable { mutableStateOf(false) }
+    var selectedClassId by rememberSaveable { mutableStateOf("") }
+    var selectedYardId by rememberSaveable { mutableStateOf("") }
+    var customName by rememberSaveable { mutableStateOf("") }
 
     val selectedSpec = state.shipClasses[selectedClassId]
     val selectedYard = state.shipyards[selectedYardId]
@@ -202,7 +218,7 @@ fun ShipBuildWizardScreen(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("1. Klasse", "2. Werft", "3. Auftrag").forEachIndexed { idx, label ->
                 val s = idx + 1
-                FilterChip(selected = step == s, onClick = { step = s }, label = { Text(label) }, modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp))
+                FilterChip(selected = step == s, onClick = { step = s }, enabled = s == 1 || (selectedSpec != null && (s == 2 || selectedYard != null)), label = { Text(label) }, modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp))
             }
         }
 
@@ -217,19 +233,29 @@ fun ShipBuildWizardScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-                val matches = remember(state.shipClasses, search, state.date.year) {
-                    state.shipClasses.values
-                        .filter { search.isBlank() || it.name.contains(search, true) || it.category.labelDe.contains(search, true) }
-                        .sortedByDescending { if (it.id == "venator_mk1") 1_000_000_000.0 else it.baseCostCredits }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = showLocked, onCheckedChange = { showLocked = it })
+                    Text("Gesperrte Klassen anzeigen", modifier = Modifier.padding(start = 8.dp))
                 }
+                val matches = state.shipClasses.values.map { spec ->
+                    spec to state.shipyards.values.firstOrNull {
+                        ProcurementPolicy.constructionBlock(state, spec, it) == null
+                    }
+                }.filter { (spec, yard) ->
+                    (showLocked || yard != null) && (search.isBlank() || spec.name.contains(search, true) ||
+                        spec.category.labelDe.contains(search, true))
+                }.sortedBy { it.first.name }
+                if (matches.isEmpty()) Text("Keine Schiffsklasse entspricht dieser Auswahl.")
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(matches, key = { it.id }) { sp ->
-                        val unlocked = sp.availableFromYear <= state.date.year || state.gameMode == GameMode.SANDBOX
+                    items(matches, key = { it.first.id }) { (sp, eligibleYard) ->
                         SurfaceCard(
                             onClick = {
-                                selectedClassId = sp.id
-                                customName = "RAS ${sp.name.substringBefore("-").substringBefore(" ")}"
-                                step = 2
+                                if (eligibleYard != null) {
+                                    selectedClassId = sp.id
+                                    selectedYardId = ""
+                                    customName = ""
+                                    step = 2
+                                }
                             },
                             containerColor = if (sp.id == selectedClassId) GarColors.PanelBgElevated else GarColors.PanelBg
                         ) {
@@ -238,7 +264,12 @@ fun ShipBuildWizardScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("${sp.name} (${sp.variant})", style = MaterialTheme.typography.titleSmall, color = GarColors.TextPrimary)
                                     Text("${sp.category.labelDe} • ${fmtCredits(sp.baseCostCredits)} • ${sp.buildTimeDays} Tage", style = MaterialTheme.typography.bodySmall, color = GarColors.HoloBlue)
-                                    if (!unlocked) Text("Verfügbar ab ${-sp.availableFromYear} VSY", style = MaterialTheme.typography.labelSmall, color = GarColors.WarningAmber)
+                                    if (eligibleYard == null) {
+                                        val preferred = state.shipyards.values.firstOrNull { it.ownerCompanyId == sp.manufacturerCompanyId }
+                                            ?: state.shipyards.values.firstOrNull()
+                                        val reason = preferred?.let { ProcurementPolicy.constructionBlock(state, sp, it) }
+                                        Text(reason ?: "Keine freigegebene Werft", style = MaterialTheme.typography.labelSmall, color = GarColors.WarningAmber)
+                                    }
                                 }
                             }
                         }
@@ -251,8 +282,9 @@ fun ShipBuildWizardScreen(
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(state.shipyards.values.toList(), key = { it.id }) { sy ->
                         val activeOrders = state.buildOrders.count { it.shipyardId == sy.id }
-                        val fits = (selectedSpec?.lengthMeters ?: 0.0) <= sy.maxShipLengthMeters
-                        val price = (selectedSpec?.baseCostCredits ?: 0.0) * if (sy.isGarOwned) 0.85 else 1.08
+                        val block = selectedSpec?.let { ProcurementPolicy.constructionBlock(state, it, sy) }
+                        val fits = selectedSpec != null && block == null && activeOrders < sy.slipways
+                        val price = (selectedSpec?.baseCostCredits ?: 0.0) * if (sy.isGarOwned && state.commandOrganizationId == "gar") 0.85 else 1.08
                         SurfaceCard(
                             onClick = { if (fits) { selectedYardId = sy.id; step = 3 } },
                             containerColor = if (sy.id == selectedYardId) GarColors.PanelBgElevated else GarColors.PanelBg
@@ -266,6 +298,7 @@ fun ShipBuildWizardScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = GarColors.TextSecondary
                                     )
+                                    block?.let { Text(it, color = GarColors.WarningAmber, style = MaterialTheme.typography.bodySmall) }
                                     Text("Docks belegt: $activeOrders/${sy.slipways} • Max. Länge ${sy.maxShipLengthMeters.toInt()} m", style = MaterialTheme.typography.labelSmall, color = if (fits) GarColors.HoloCyan else GarColors.MarketRed)
                                 }
                                 if (sy.isGarOwned) StatusPill("GAR", GarColors.HoloBlue) else StatusPill("Extern", GarColors.WarningAmber)
@@ -276,7 +309,7 @@ fun ShipBuildWizardScreen(
             }
 
             3 -> {
-                val price = (selectedSpec?.baseCostCredits ?: 0.0) * if (selectedYard?.isGarOwned == true) 0.85 else 1.08
+                val price = (selectedSpec?.baseCostCredits ?: 0.0) * if (selectedYard?.isGarOwned == true && state.commandOrganizationId == "gar") 0.85 else 1.08
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item {
                         SurfaceCard {
@@ -287,7 +320,7 @@ fun ShipBuildWizardScreen(
                                 Text("Werft: ${selectedYard?.name ?: ""}", style = MaterialTheme.typography.bodyMedium, color = GarColors.TextSecondary)
                                 Spacer(Modifier.height(8.dp))
                                 Text("Vertragspreis: ${fmtCredits(price)}", fontSize = 18.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = GarColors.HoloBlue)
-                                Text("GAR-Kasse verfügbar: ${fmtCredits(state.gar.treasuryCash)} • Bauzeit: ~${selectedSpec.buildTimeDays} Tage", style = MaterialTheme.typography.bodySmall, color = GarColors.TextSecondary)
+                                Text("Verfügbare Kasse: ${fmtCredits(state.organizationAccount()?.treasuryCash ?: 0.0)} • Bauzeit: ~${selectedSpec.buildTimeDays} Tage", style = MaterialTheme.typography.bodySmall, color = GarColors.TextSecondary)
                             }
                         }
                     }
@@ -306,7 +339,6 @@ fun ShipBuildWizardScreen(
                             text = "Bauauftrag verbindlich erteilen",
                             onClick = {
                                 vm.commissionShip(selectedYardId, selectedClassId, customName)
-                                navigator.popBack()
                             },
                             containerColor = GarColors.MarketGreen,
                             modifier = Modifier.fillMaxWidth()
@@ -363,13 +395,23 @@ fun ShipyardsScreen(state: SimulationState, vm: GameViewModel, navigator: AppNav
 
 @Composable
 fun BattlesScreen(state: SimulationState, vm: GameViewModel) {
-    var battleName by remember { mutableStateOf("Operation Geonosis-Sektor") }
-    var planetSearch by remember { mutableStateOf("") }
-    var selectedPlanetId by remember { mutableStateOf("geonosis") }
-    var selectedDomain by remember { mutableStateOf(BattleDomain.COMBINED) }
-    val attShips = state.fleets["fleet_1"]?.shipIds?.size ?: 0
-    val defShips = state.fleets["fleet_cis_1"]?.shipIds?.size ?: 0
-    val selectedPlanet = state.planets[selectedPlanetId]
+    var showNewFleet by rememberSaveable { mutableStateOf(false) }
+    var fleetName by rememberSaveable { mutableStateOf("") }
+    var fleetPlanet by rememberSaveable { mutableStateOf(state.commandHomePlanetId) }
+    var battleName by rememberSaveable { mutableStateOf("") }
+    var selectedFleetId by rememberSaveable { mutableStateOf("") }
+    var targetFleetId by rememberSaveable { mutableStateOf("") }
+    var destination by rememberSaveable { mutableStateOf("") }
+    var selectedDomain by rememberSaveable { mutableStateOf(BattleDomain.SPACE) }
+    val ownFleets = state.fleets.values.filter { it.organizationId == state.commandOrganizationId }
+    val fleet = ownFleets.firstOrNull { it.id == selectedFleetId } ?: ownFleets.firstOrNull()
+    val location = fleet?.locationPlanetId
+    val opponents = state.fleets.values.filter {
+        it.locationPlanetId == location && it.travelDestinationId == null &&
+            ProcurementPolicy.bloc(it.factionId) != fleet?.factionId?.let(ProcurementPolicy::bloc)
+    }
+    val opponent = opponents.firstOrNull { it.id == targetFleetId }
+    val destinations = state.planets.values.filter { it.id != location }.sortedBy { it.name }.map { it.id }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -377,40 +419,72 @@ fun BattlesScreen(state: SimulationState, vm: GameViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            TacticalBattleRadar(attShips, defShips, modifier = Modifier.fillMaxWidth().height(175.dp))
+            OutlinedButton(onClick = { showNewFleet = !showNewFleet }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showNewFleet) "Flottengründung schließen" else "Neue Flotte")
+            }
+            if (showNewFleet) {
+                SurfaceCard {
+                    CareerField("Flottenname", fleetName) { fleetName = it }
+                    Choice("Stationierung", fleetPlanet, state.planets.values.sortedBy { it.name }.map { it.id },
+                        { state.planets[it]?.name ?: it }) { fleetPlanet = it }
+                    Button(onClick = { vm.createFleet(fleetName, state.personal.commanderName, fleetPlanet) },
+                        enabled = fleetName.isNotBlank()) { Text("Flotte aufstellen") }
+                }
+            }
         }
         item {
             SurfaceCard {
-                Text("Schlacht planen & auswerten", style = MaterialTheme.typography.titleMedium, color = GarColors.TextPrimary)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = battleName, onValueChange = { battleName = it }, label = { Text("Operationsname") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    BattleDomain.entries.forEach { d ->
-                        FilterChip(selected = selectedDomain == d, onClick = { selectedDomain = d }, label = { Text(d.labelDe, fontSize = 12.sp) }, modifier = Modifier.weight(1f))
+                if (fleet == null || location == null) {
+                    Text("Es steht keine eigene Flotte zur Verfügung.")
+                } else {
+                    Choice("Eigene Flotte", fleet.id, ownFleets.map { it.id }, { state.fleets[it]?.name ?: it }) {
+                        selectedFleetId = it
+                        targetFleetId = ""
+                        destination = ""
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = planetSearch, onValueChange = { planetSearch = it }, placeholder = { Text("Zielplanet suchen (aktuell: ${selectedPlanet?.name ?: ""})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (planetSearch.isNotBlank()) {
-                    state.planets.values.filter { it.name.contains(planetSearch, true) }.take(4).forEach { pl ->
-                        TextButton(onClick = { selectedPlanetId = pl.id; planetSearch = "" }, modifier = Modifier.fillMaxWidth()) {
-                            Text("${pl.name} (${pl.factionId.displayNameDe})", color = GarColors.HoloBlue)
+                    Text("Standort · ${state.planets[location]?.name ?: location}")
+                    fleet.groundProducts.forEach { (id, count) ->
+                        Text("${state.blueprints[id]?.design?.name ?: id} · $count Bodeneinheiten")
+                    }
+                    val deliveries = state.deliveredProducts[state.commandOrganizationId].orEmpty()
+                    if (fleet.travelDestinationId == null) {
+                        deliveries.filterValues { it > 0 }.forEach { (id, count) ->
+                            val design = state.blueprints[id]?.design
+                            if (design != null && (design.chassis.shipCategory != null ||
+                                    design.chassis in setOf(ProductChassis.WALKER, ProductChassis.REPULSOR, ProductChassis.DROID))) {
+                                OutlinedButton(onClick = { vm.deployDeliveredProduct(id, fleet.id) }) {
+                                    Text("${design.name} zuweisen · $count verfügbar")
+                                }
+                            }
                         }
                     }
-                }
-                Spacer(Modifier.height(10.dp))
-                PrimaryActionButton(
-                    text = "Schlacht simulieren (${selectedPlanet?.name ?: ""})",
-                    onClick = { vm.resolveBattle(battleName, selectedPlanetId, selectedDomain, "fleet_1", "fleet_cis_1", null) },
-                    containerColor = GarColors.RepublicRed,
-                    contentColor = GarColors.TextPrimary,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryActionButton("Manuell: GAR-Sieg", onClick = { vm.resolveBattle(battleName, selectedPlanetId, selectedDomain, "fleet_1", "fleet_cis_1", BattleOutcome.ATTACKER_VICTORY) }, accent = GarColors.MarketGreen, modifier = Modifier.weight(1f))
-                    SecondaryActionButton("Manuell: Rückzug", onClick = { vm.resolveBattle(battleName, selectedPlanetId, selectedDomain, "fleet_1", "fleet_cis_1", BattleOutcome.TACTICAL_RETREAT) }, accent = GarColors.WarningAmber, modifier = Modifier.weight(1f))
+                    val travelTarget = fleet.travelDestinationId
+                    if (travelTarget != null) {
+                        Text("Unterwegs nach ${state.planets[travelTarget]?.name} · Ankunft an Spieltag ${fleet.travelArrivalDay}")
+                    } else {
+                        Choice("Reiseziel", destination, destinations, { state.planets[it]?.name ?: "Auswählen" }) { destination = it }
+                        OutlinedButton(onClick = { vm.dispatchFleet(fleet.id, destination) }, enabled = destination in destinations) {
+                            Text("Flotte entsenden")
+                        }
+                        if (state.hasMilitaryCommand) {
+                            CareerField("Einsatzname", battleName) { battleName = it }
+                            Choice("Einsatzart", selectedDomain, BattleDomain.entries, { it.labelDe }) { selectedDomain = it }
+                            Choice("Gegner", opponent?.id.orEmpty(), listOf("") + opponents.map { it.id }, { state.fleets[it]?.name ?: "Planetare Garnison" }) {
+                                targetFleetId = it
+                            }
+                            PrimaryActionButton("Einsatz beginnen", onClick = {
+                                vm.resolveBattle(battleName, location, selectedDomain, fleet.id, opponent?.id, null)
+                            }, modifier = Modifier.fillMaxWidth())
+                            if (state.gameMode == GameMode.SANDBOX) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SecondaryActionButton("Sieg setzen", { vm.resolveBattle(battleName, location, selectedDomain, fleet.id, opponent?.id, BattleOutcome.ATTACKER_VICTORY) },
+                                        modifier = Modifier.weight(1f))
+                                    SecondaryActionButton("Niederlage setzen", { vm.resolveBattle(battleName, location, selectedDomain, fleet.id, opponent?.id, BattleOutcome.DEFENDER_VICTORY) },
+                                        modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -437,15 +511,19 @@ fun ShipCatalogAndMarketScreen(state: SimulationState, vm: GameViewModel) {
         item { SectionHeading("Schiffs-Auktionsmarkt (${state.shipAuctions.size})") }
         items(state.shipAuctions, key = { it.id }) { auc ->
             val sp = state.shipClasses[auc.shipClassId]
+            val block = ProcurementPolicy.auctionBlock(state, auc)
             SurfaceCard {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ShipArtwork(sp?.assetVisualKey ?: "ship_cruiser", auc.shipName, modifier = Modifier.width(88.dp), height = 56.dp)
+                    ShipArtwork(sp?.assetVisualKey ?: "unknown", auc.shipName, modifier = Modifier.width(88.dp), height = 56.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(auc.shipName, style = MaterialTheme.typography.titleSmall, color = GarColors.TextPrimary)
                         Text("${sp?.name ?: ""} • ${(auc.condition * 100).toInt()}% • ${fmtCredits(auc.askingPrice)}", style = MaterialTheme.typography.bodySmall, color = GarColors.HoloBlue)
                     }
-                    PrimaryActionButton("Kaufen", onClick = { vm.buyAuctionShip(auc.id) }, containerColor = GarColors.MarketGreen)
+                    PrimaryActionButton("Kaufen", onClick = { vm.buyAuctionShip(auc.id) },
+                        enabled = block == null && (state.organizationAccount()?.treasuryCash ?: 0.0) >= auc.askingPrice,
+                        containerColor = GarColors.MarketGreen)
                 }
+                block?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = GarColors.WarningAmber) }
             }
         }
         item {
@@ -460,7 +538,7 @@ fun ShipCatalogAndMarketScreen(state: SimulationState, vm: GameViewModel) {
                     ShipArtwork(sp.assetVisualKey, sp.name, modifier = Modifier.width(96.dp), height = 60.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text("${sp.name} (${sp.variant})", style = MaterialTheme.typography.titleSmall, color = GarColors.TextPrimary)
-                        Text("${sp.category.labelDe} • ${sp.lengthMeters.toInt()} m • ${fmtCredits(sp.baseCostCredits)}", style = MaterialTheme.typography.bodySmall, color = GarColors.HoloBlue)
+                        Text("${sp.factionOrigin.shortCode} • ${sp.category.labelDe} • ${sp.lengthMeters.toInt()} m • ${fmtCredits(sp.baseCostCredits)}", style = MaterialTheme.typography.bodySmall, color = GarColors.HoloBlue)
                         Text(sp.descriptionDe, style = MaterialTheme.typography.bodySmall, color = GarColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }

@@ -65,3 +65,9 @@ data class InvestorMessage(
     val bodyDe: String,
     val demandType: String = "INFO"
 )
+
+@Serializable
+data class MarketParticipant(
+    val cash: Double,
+    val holdings: Map<String, Long> = emptyMap()
+)

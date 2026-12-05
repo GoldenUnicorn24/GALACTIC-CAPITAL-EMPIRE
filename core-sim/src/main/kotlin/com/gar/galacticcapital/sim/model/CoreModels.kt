@@ -11,13 +11,13 @@ data class GalacticDate(
     val year: Int = -22,
     val month: Int = 1,
     val day: Int = 1,
-    val totalDaysElapsed: Long = 0L
+    val totalDaysElapsed: Long = 0L,
+    val originDay: Long = year * 360L + (month - 1) * 30L + day - 1 - totalDaysElapsed
 ) {
     fun advanceDays(days: Int = 1): GalacticDate {
         var total = totalDaysElapsed + days
         if (total < 0) total = 0
-        val startOffset = (-22) * 360L
-        val absDay = startOffset + total
+        val absDay = originDay + total
         val newYear = Math.floorDiv(absDay, 360L).toInt()
         val dayOfYear = Math.floorMod(absDay, 360L).toInt()
         val newMonth = (dayOfYear / 30) + 1
@@ -26,7 +26,8 @@ data class GalacticDate(
             year = newYear,
             month = newMonth,
             day = newDay,
-            totalDaysElapsed = total
+            totalDaysElapsed = total,
+            originDay = originDay
         )
     }
 

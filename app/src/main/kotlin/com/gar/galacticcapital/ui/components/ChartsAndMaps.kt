@@ -49,7 +49,7 @@ fun CandlestickChart(
         return
     }
 
-    val visible = candles.takeLast(50)
+    val visible = candles
     val startOffset = (candles.size - visible.size).coerceAtLeast(0)
     val maxPrice = visible.maxOf { it.high } * 1.02
     val minPrice = (visible.minOf { it.low } * 0.98).coerceAtLeast(0.01)
