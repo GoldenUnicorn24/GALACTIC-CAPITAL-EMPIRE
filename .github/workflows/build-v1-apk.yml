@@ -23,3 +23,5 @@ jobs:
           name: Galactic-Capital-Empire-v1.0-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+# Fresh build after repository visibility change.
