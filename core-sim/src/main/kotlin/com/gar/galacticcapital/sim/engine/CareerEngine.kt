@@ -7,6 +7,38 @@ object CareerEngine {
     const val PLAYER_ID = "player"
     const val ISSUED_SHARES = 10_000
 
+    /** Internal basis points remain unchanged for existing saves. UI uses percentages. */
+    fun parseOwnershipPercent(text: String): Int? = runCatching {
+        text.trim().replace(',', '.').toBigDecimal().movePointRight(2).intValueExact()
+    }.getOrNull()?.takeIf { it in 0..ISSUED_SHARES }
+
+    fun formatOwnershipPercent(shares: Int): String = java.math.BigDecimal.valueOf(shares.toLong(), 2)
+        .stripTrailingZeros().toPlainString().replace('.', ',')
+
+    fun balanceFounderShares(charter: Incorporation): Incorporation {
+        val others = charter.founders.filter { it.personId != PLAYER_ID }
+        val player = charter.founders.firstOrNull { it.personId == PLAYER_ID }
+            ?: FounderSubscription(PLAYER_ID, ISSUED_SHARES, setOf(CompanyRole.CEO))
+        val assigned = others.sumOf { it.shares.toLong() }
+        val remaining = (ISSUED_SHARES.toLong() - assigned).coerceIn(0L, ISSUED_SHARES.toLong()).toInt()
+        return charter.copy(founders = listOf(player.copy(shares = remaining)) + others)
+    }
+
+    fun founderAllocationError(charter: Incorporation): String? {
+        val founders = charter.founders
+        if (founders.map { it.personId }.distinct().size != founders.size || founders.none { it.personId == PLAYER_ID })
+            return "Die Zuordnung der Gründer ist ungültig."
+        if (founders.any { it.shares !in 0..ISSUED_SHARES }) return "Bitte gültige Anteile von 0 bis 100 % eingeben."
+        if (founders.sumOf { it.shares.toLong() } != ISSUED_SHARES.toLong())
+            return "Die Unternehmensanteile müssen insgesamt 100 % ergeben. Reduziere die Anteile der Mitgründer."
+        if (founders.any { it.approvalLimitCents !in 0..100_000_000_000L }) return "Eine Budgetvollmacht ist ungültig."
+        if (founders.any { it.shares == 0 && it.roles.isEmpty() }) return "Jeder eingetragene Gründer braucht Anteile oder eine Unternehmensfunktion."
+        return null
+    }
+
+    val selectableAffiliations: List<FactionId> = FactionId.entries.filter { it != FactionId.GAR }
+    fun politicalAffiliation(faction: FactionId): FactionId = ProcurementPolicy.bloc(faction)
+
     fun start(draft: CareerDraft, sandbox: Boolean, seed: Long): SimulationState {
         val player = draft.player
         require(draft.startYear in -1000..1000) { "Das Startjahr muss zwischen −1000 und 1000 liegen." }
@@ -114,9 +146,7 @@ object CareerEngine {
             "Das Gründungskapital muss ein Vielfaches von 100 Cr sein."
         }
         val founders = draft.founders.associateBy { it.personId }
-        require(founders.size == draft.founders.size && founders[PLAYER_ID] != null &&
-            founders.values.all { it.shares in 0..ISSUED_SHARES && it.approvalLimitCents in 0..100_000_000_000L && (it.shares > 0 || it.roles.isNotEmpty()) } &&
-            founders.values.sumOf { it.shares } == ISSUED_SHARES) { "Die Anteile müssen zusammen 100 % ergeben." }
+        founderAllocationError(draft)?.let { throw IllegalArgumentException(it) }
         require(draft.governance != Governance.SHARED ||
             founders.values.count { CompanyRole.CO_CEO in it.roles || CompanyRole.CEO in it.roles } >= 2) {
             "Gemeinsame Leitung erfordert zwei Personen in der Geschäftsführung."

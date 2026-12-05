@@ -51,6 +51,8 @@ fun CareerWizard(state: SimulationState, sandbox: Boolean, vm: GameViewModel, on
     var year by rememberSaveable { mutableStateOf("-22") }
     var busy by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<SimulationState?>(null) }
+    var previewFor by remember { mutableStateOf<CareerDraft?>(null) }
+    var previewLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val seed = rememberSaveable { System.currentTimeMillis() }
 
@@ -85,7 +87,8 @@ fun CareerWizard(state: SimulationState, sandbox: Boolean, vm: GameViewModel, on
                                     CareerField("Persönlichkeit", contact.personality) { change(contact.copy(personality = it)) }
                                     CareerField("Persönliche Ziele", contact.goals) { change(contact.copy(goals = it)) }
                                     CreditField("Privates Startguthaben (Cr)", contact.cashCents) { change(contact.copy(cashCents = it)) }
-                                    TextButton({ update(draft.copy(contacts = draft.contacts.filterNot { it.id == contact.id })) }) { Text("Kontakt entfernen") }
+                                    TextButton({ update(draft.copy(contacts = draft.contacts.filterNot { it.id == contact.id },
+                                        corporation = draft.corporation?.let { CareerEngine.balanceFounderShares(it.copy(founders = it.founders.filterNot { f -> f.personId == contact.id })) })) }) { Text("Kontakt entfernen") }
                                 }
                             }
                         }
@@ -102,7 +105,7 @@ fun CareerWizard(state: SimulationState, sandbox: Boolean, vm: GameViewModel, on
                 3 -> {
                     ToggleField("Corporation bei Spielbeginn gründen", founding) {
                         founding = it
-                        if (!it) update(draft.copy(corporation = null))
+                        update(draft.copy(corporation = if (it) draft.corporation ?: initialCharter(draft.player.homePlanetId) else null))
                     }
                     if (founding) {
                         val charter = draft.corporation ?: initialCharter(draft.player.homePlanetId)
@@ -121,6 +124,17 @@ fun CareerWizard(state: SimulationState, sandbox: Boolean, vm: GameViewModel, on
                 }
                 5 -> {
                     val campaign = preview
+                    if (previewLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                        Text("Karriere wird vorbereitet …")
+                    }
+                    if (campaign == null) {
+                        Text("${draft.player.name.ifBlank { "Dein Charakter" }} · ${draft.player.career.labelDe} · ${CareerEngine.politicalAffiliation(draft.player.faction).displayNameDe}", style = MaterialTheme.typography.titleMedium)
+                        Text("Startjahr: $year · Kontakte: ${draft.contacts.size}")
+                        if (founding) Text("Corporation: ${draft.corporation?.name.orEmpty().ifBlank { "Noch nicht benannt" }}")
+                        Text("Prüfe bei einer Fehlermeldung die betreffenden Angaben. Du kannst jederzeit zurückgehen.")
+                        if (error != null && founding) TextButton(onClick = { error = null; step = 3 }) { Text("Unternehmensangaben bearbeiten") }
+                    }
                     if (campaign != null) {
                         Text(campaign.career?.introduction.orEmpty(), style = MaterialTheme.typography.bodyLarge)
                         campaign.career?.companies?.forEach { company ->
@@ -135,22 +149,41 @@ fun CareerWizard(state: SimulationState, sandbox: Boolean, vm: GameViewModel, on
         val finishedDraft = draft.copy(startYear = year.replace('−', '-').toIntOrNull() ?: Int.MIN_VALUE,
             corporation = if (founding) draft.corporation ?: initialCharter(draft.player.homePlanetId) else null)
         LaunchedEffect(step, finishedDraft) {
+            preview = null
+            previewFor = null
+            previewLoading = step == 5
             if (step == 5) {
                 val result = withContext(Dispatchers.Default) { runCatching { CareerEngine.start(finishedDraft, sandbox, seed) } }
                 preview = result.getOrNull()
+                previewFor = finishedDraft
                 error = result.exceptionOrNull()?.message
+                previewLoading = false
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             if (step > 0) TextButton(onClick = { error = null; step-- }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Zurück") }
             Spacer(Modifier.weight(1f))
             Button(
-                enabled = !busy && (step < 5 || preview != null),
+                enabled = !busy && (step < 5 || (preview != null && previewFor == finishedDraft && !previewLoading)),
                 modifier = Modifier.heightIn(min = 48.dp),
                 onClick = {
                     if (step < 5) {
-                        error = null
-                        step++
+                        val issue = when (step) {
+                            0 -> if (draft.player.name.isBlank()) "Bitte gib deinem Charakter einen Namen." else if (draft.player.startingAge !in 0..draft.player.species.maximumAge) "Bitte ein gültiges Alter eingeben." else null
+                            2 -> if (draft.contacts.any { it.profile.name.isBlank() }) "Bitte benenne alle hinzugefügten Kontakte." else null
+                            3 -> finishedDraft.corporation?.let { charter ->
+                                CareerEngine.founderAllocationError(charter) ?: when {
+                                    charter.name.trim().length !in 2..80 -> "Bitte einen gültigen Firmennamen eingeben."
+                                    !charter.ticker.trim().uppercase(java.util.Locale.ROOT).matches(Regex("[A-Z][A-Z0-9]{1,5}")) -> "Ticker: 2–6 Buchstaben/Ziffern, beginnend mit einem Buchstaben."
+                                    charter.capitalCents !in 10_000..100_000_000_000L || charter.capitalCents % CareerEngine.ISSUED_SHARES != 0L -> "Gründungskapital muss ein Vielfaches von 100 Cr sein."
+                                    else -> null
+                                }
+                            }
+                            4 -> if (finishedDraft.startYear !in -1000..1000) "Bitte ein gültiges Startjahr eingeben." else null
+                            else -> null
+                        }
+                        error = issue
+                        if (issue == null) step++
                     } else {
                         val campaign = preview ?: return@Button
                         busy = true
@@ -201,7 +234,10 @@ private fun ProfileFields(profile: CharacterProfile, planets: Map<String, Planet
     Choice("Heimatplanet", profile.homePlanetId, planets.values.sortedBy { it.name }.map { it.id }, { planets[it]?.name ?: it }) {
         change(profile.copy(homePlanetId = it))
     }
-    CareerField("Pronomen (optional)", profile.pronouns) { change(profile.copy(pronouns = it.take(60))) }
+    val pronouns = listOf("", "er/ihm", "sie/ihr", "they/them", "keine Pronomen")
+    Choice("Pronomen", profile.pronouns, pronouns, { if (it.isBlank()) "Keine Angabe" else it }) {
+        change(profile.copy(pronouns = it))
+    }
     CareerField("Biografie (optional)", profile.biography, singleLine = false) { change(profile.copy(biography = it.take(1200))) }
 }
 
@@ -230,10 +266,25 @@ private fun Portrait(profile: CharacterProfile) {
 
 @Composable
 private fun CareerFields(profile: CharacterProfile, change: (CharacterProfile) -> Unit) {
-    Choice("Laufbahn", profile.career, CareerPath.entries, { it.labelDe }) { change(profile.copy(career = it)) }
-    Choice("Fraktion", profile.faction, FactionId.entries, { it.displayNameDe }) { change(profile.copy(faction = it)) }
-    ToggleField("Machtbegabung", profile.forceSensitive) { change(profile.copy(forceSensitive = it)) }
-    CareerField("Ordenszugehörigkeit (optional)", profile.orderName.orEmpty()) { change(profile.copy(orderName = it.take(80).ifBlank { null })) }
+    val forcePaths = setOf(CareerPath.JEDI, CareerPath.SITH, CareerPath.FORCE_ADEPT)
+    Choice("Laufbahn", profile.career, CareerPath.entries, { it.labelDe }) { path ->
+        change(profile.copy(career = path, forceSensitive = when {
+            path in forcePaths -> true
+            path == CareerPath.CLONE -> false
+            else -> profile.forceSensitive
+        }, faction = if (path == CareerPath.CLONE) FactionId.REPUBLIC else CareerEngine.politicalAffiliation(profile.faction),
+            species = if (path == CareerPath.CLONE) Species.HUMAN else profile.species))
+    }
+    Choice("Fraktion / Zugehörigkeit", CareerEngine.politicalAffiliation(profile.faction), CareerEngine.selectableAffiliations, { it.displayNameDe }) {
+        change(profile.copy(faction = it))
+    }
+    Text("Die GAR ist die Armee der Republik, keine zweite politische Seite.", style = MaterialTheme.typography.bodySmall)
+    if (profile.career in forcePaths) Text("Machtbegabung · für diese Laufbahn erforderlich")
+    else if (profile.career != CareerPath.CLONE) ToggleField("Machtbegabung", profile.forceSensitive) { change(profile.copy(forceSensitive = it)) }
+    val orders = listOf("", "Jedi-Orden", "Sith-Orden")
+    Choice("Orden (optional)", profile.orderName.orEmpty(), orders, { it.ifBlank { "Kein Orden" } }) {
+        change(profile.copy(orderName = it.ifBlank { null }))
+    }
 }
 
 private fun initialCharter(planet: String) = Incorporation(
@@ -250,22 +301,34 @@ private fun IncorporationFields(charter: Incorporation, contacts: List<Contact>,
     }
     Choice("Branche", charter.sector, SectorType.entries, { it.labelDe }) { change(charter.copy(sector = it)) }
     Choice("Leitung", charter.governance, Governance.entries, { it.labelDe }) { change(charter.copy(governance = it)) }
-    Choice("Unternehmenszugehörigkeit", charter.faction, FactionId.entries, { it.displayNameDe }) { change(charter.copy(faction = it)) }
+    Choice("Unternehmenszugehörigkeit", CareerEngine.politicalAffiliation(charter.faction), CareerEngine.selectableAffiliations, { it.displayNameDe }) { change(charter.copy(faction = it)) }
     CreditField("Gründungskapital (Cr, Vielfaches von 100)", charter.capitalCents) { change(charter.copy(capitalCents = it)) }
-    Text("Anteile in Basispunkten · 10.000 entsprechen 100 %", style = MaterialTheme.typography.bodyMedium)
+    Text("Unternehmensanteile · in Prozent", style = MaterialTheme.typography.titleMedium)
+    Text("Die Anteile der Mitgründer werden von deinen 100 % abgezogen. Beispiel: 30 bedeutet 30 %.", style = MaterialTheme.typography.bodySmall)
+    val total = charter.founders.sumOf { it.shares.toLong() }
+    Text("Verteilt: ${CareerEngine.formatOwnershipPercent(total.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt())} % / 100 %", style = MaterialTheme.typography.titleSmall)
+    CareerEngine.founderAllocationError(charter)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     val people = listOf(CareerEngine.PLAYER_ID to "Du") + contacts.map { it.id to it.profile.name }
     people.forEach { (id, name) ->
         key(id) {
             val allocation = charter.founders.firstOrNull { it.personId == id } ?: FounderSubscription(id, 0)
             fun allocate(next: FounderSubscription) {
                 val entries = charter.founders.filterNot { it.personId == id }
-                change(charter.copy(founders = if (id == CareerEngine.PLAYER_ID || next.shares != 0 || next.roles.isNotEmpty()) entries + next else entries))
+                change(CareerEngine.balanceFounderShares(charter.copy(founders = if (id == CareerEngine.PLAYER_ID || next.shares != 0 || next.roles.isNotEmpty()) entries + next else entries)))
             }
             Text(name.ifBlank { "Kontakt" }, style = MaterialTheme.typography.titleSmall)
-            var shares by rememberSaveable { mutableStateOf(allocation.shares.toString()) }
-            CareerField("Anteile von $name", shares) {
-                shares = it
-                allocate(allocation.copy(shares = it.toIntOrNull() ?: -1))
+            if (id == CareerEngine.PLAYER_ID) {
+                Text("Dein Anteil: ${CareerEngine.formatOwnershipPercent(allocation.shares)} % (automatisch)", style = MaterialTheme.typography.titleMedium)
+            } else {
+                var shares by rememberSaveable { mutableStateOf(CareerEngine.formatOwnershipPercent(allocation.shares)) }
+                CareerField("Anteile von $name (%)", shares) {
+                    shares = it
+                    allocate(allocation.copy(shares = CareerEngine.parseOwnershipPercent(it) ?: -1))
+                }
+            }
+            if (allocation.shares in 0..CareerEngine.ISSUED_SHARES && charter.capitalCents >= 0) {
+                val contribution = charter.capitalCents.toDouble() / CareerEngine.ISSUED_SHARES * allocation.shares / 100.0
+                Text("Einlage: ${fmtCredits(contribution)}", style = MaterialTheme.typography.bodySmall)
             }
             CompanyRole.entries.forEach { role ->
                 ToggleField(role.labelDe, role in allocation.roles) { selected ->
