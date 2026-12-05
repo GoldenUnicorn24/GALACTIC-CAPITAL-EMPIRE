@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- BTL-B Y-Wing Bomber: wide forward nose cone + twin long aft ion nacelles -->
+    <path android:fillColor="#0B192C" android:strokeColor="#38BDF8" android:strokeWidth="1.4"
+        android:pathData="M144,45 L112,32 L78,32 L78,24 L20,24 L20,34 L72,34 L72,56 L20,56 L20,66 L78,66 L78,58 L112,58 Z" />
+    <path android:fillColor="#F59E0B" android:pathData="M132,45 L108,37 L82,37 L82,53 L108,53 Z" />
+    <path android:fillColor="#38BDF8" android:pathData="M14,26h5v6h-5z M14,58h5v6h-5z" />
+</vector>

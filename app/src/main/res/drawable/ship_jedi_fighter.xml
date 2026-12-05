@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- Delta-7 Aethersprite / Eta-2 Actis Jedi Interceptor -->
+    <path android:fillColor="#0B192C" android:strokeColor="#38BDF8" android:strokeWidth="1.4"
+        android:pathData="M146,45 L32,18 L24,30 L34,45 L24,60 L32,72 Z" />
+    <path android:fillColor="#DC2626" android:pathData="M126,45 L46,32 L46,58 Z" />
+    <path android:fillColor="#E2E8F0" android:pathData="M48,40 L76,42 L76,48 L48,50 Z" />
+    <path android:fillColor="#38BDF8" android:pathData="M18,38h5v14h-5z" />
+</vector>

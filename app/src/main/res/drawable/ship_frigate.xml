@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- Pelta / Escort Frigate -->
+    <path android:fillColor="#0B192C" android:strokeColor="#38BDF8" android:strokeWidth="1.4"
+        android:pathData="M142,45 L110,28 L54,28 L22,22 L18,45 L22,68 L54,62 L110,62 Z" />
+    <path android:fillColor="#DC2626" android:pathData="M124,45 L62,36 L62,54 Z" />
+    <path android:fillColor="#38BDF8" android:pathData="M12,34h5v8h-5z M12,48h5v8h-5z" />
+</vector>

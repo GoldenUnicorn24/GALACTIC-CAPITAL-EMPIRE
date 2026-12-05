@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- CIS Vulture / Hyena / Tri-Fighter Droid -->
+    <path android:fillColor="#1E1B4B" android:strokeColor="#818CF8" android:strokeWidth="1.4"
+        android:pathData="M144,24 L98,36 L68,36 L44,20 L26,24 L42,45 L26,66 L44,70 L68,54 L98,54 L144,66 L144,58 L104,45 L144,32 Z" />
+    <path android:fillColor="#EF4444" android:pathData="M82,42h14v6h-14z" />
+</vector>

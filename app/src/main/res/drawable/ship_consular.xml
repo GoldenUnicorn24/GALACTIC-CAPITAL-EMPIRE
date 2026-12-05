@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- Consular-class Cruiser / Charger c70: cylindrical fuselage, hammerhead bow, triple engines -->
+    <path android:fillColor="#DC2626" android:strokeColor="#38BDF8" android:strokeWidth="1.3"
+        android:pathData="M138,32 L146,38 L146,52 L138,58 L120,54 L120,36 Z" />
+    <path android:fillColor="#0B192C" android:strokeColor="#38BDF8" android:strokeWidth="1.3"
+        android:pathData="M120,38 L44,36 L44,54 L120,52 Z" />
+    <!-- Dorsal/Ventral Sensor Pods & Triple Engine Block -->
+    <path android:fillColor="#1E293B" android:strokeColor="#38BDF8" android:strokeWidth="1.2"
+        android:pathData="M20,24 L48,28 L48,62 L20,66 Z" />
+    <path android:fillColor="#38BDF8" android:pathData="M14,28h5v8h-5z M14,41h5v8h-5z M14,54h5v8h-5z" />
+</vector>

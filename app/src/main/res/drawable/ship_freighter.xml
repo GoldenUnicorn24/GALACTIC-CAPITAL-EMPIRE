@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- Corellian YT / Action VI / GR-75 Freighter -->
+    <path android:fillColor="#0B192C" android:strokeColor="#38BDF8" android:strokeWidth="1.4"
+        android:pathData="M142,38 L108,32 L92,20 L48,20 L26,34 L26,56 L48,70 L92,70 L108,58 L142,52 L142,47 L112,45 L142,43 Z" />
+    <path android:fillColor="#38BDF8" android:pathData="M18,36h6v18h-6z" />
+    <path android:fillColor="#94A3B8" android:pathData="M56,34 L88,34 L88,56 L56,56 Z" />
+</vector>

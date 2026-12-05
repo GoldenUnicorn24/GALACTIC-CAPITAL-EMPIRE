@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <!-- Orbital Space Station / Shipyard Ring -->
+    <path android:fillColor="#00000000" android:strokeColor="#38BDF8" android:strokeWidth="3.0"
+        android:pathData="M48,14 A34,34 0 1,0 48,82 A34,34 0 1,0 48,14 Z" />
+    <path android:fillColor="#0B192C" android:strokeColor="#7DD3FC" android:strokeWidth="1.5"
+        android:pathData="M48,32 A16,16 0 1,0 48,64 A16,16 0 1,0 48,32 Z" />
+    <path android:fillColor="#38BDF8" android:pathData="M46,14h4v18h-4z M46,64h4v18h-4z M14,46h18v4h-18z M64,46h18v4h-18z" />
+</vector>

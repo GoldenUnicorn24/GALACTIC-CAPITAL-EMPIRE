@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- Recusant-class Light Destroyer: skeletal elongated prow and wide aft engine bar -->
+    <path android:fillColor="#1E1B4B" android:strokeColor="#818CF8" android:strokeWidth="1.4"
+        android:pathData="M148,42 L148,48 L70,52 L56,64 L26,64 L22,52 L22,38 L26,26 L56,26 L70,38 Z" />
+    <path android:fillColor="#A5B4FC" android:pathData="M126,43h16v4h-16z" />
+    <path android:fillColor="#818CF8" android:pathData="M15,30h6v8h-6z M15,52h6v8h-6z" />
+</vector>

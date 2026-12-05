@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- CIS Hexagonal Separatist Emblem -->
+    <path android:fillColor="#00000000" android:strokeColor="#6366F1" android:strokeWidth="3.5"
+        android:pathData="M32,6 L54,19 L54,45 L32,58 L10,45 L10,19 Z" />
+    <path android:fillColor="#818CF8" android:pathData="M32,16 L46,24 L46,40 L32,48 L18,40 L18,24 Z" />
+    <path android:fillColor="#040A14" android:pathData="M32,25 L38,29 L38,35 L32,39 L26,35 L26,29 Z" />
+</vector>

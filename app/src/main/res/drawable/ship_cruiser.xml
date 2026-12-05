@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- Dreadnaught / Heavy Cruiser -->
+    <path android:fillColor="#0B192C" android:strokeColor="#38BDF8" android:strokeWidth="1.4"
+        android:pathData="M146,45 L124,26 L42,22 L20,32 L18,45 L20,58 L42,68 L124,64 Z" />
+    <path android:fillColor="#475569" android:strokeColor="#7DD3FC" android:strokeWidth="0.8"
+        android:pathData="M114,34 L48,34 L48,56 L114,56 Z" />
+    <path android:fillColor="#38BDF8" android:pathData="M12,35h5v7h-5z M12,48h5v7h-5z" />
+</vector>

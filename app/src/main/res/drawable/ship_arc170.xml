@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- ARC-170 Heavy Starfighter: central fuselage, three S-foils, twin engine pods -->
+    <path android:fillColor="#0B192C" android:strokeColor="#38BDF8" android:strokeWidth="1.4"
+        android:pathData="M144,45 L92,38 L66,14 L46,14 L60,36 L24,38 L24,52 L60,54 L46,76 L66,76 L92,52 Z" />
+    <path android:fillColor="#DC2626" android:pathData="M128,45 L62,42 L62,48 Z" />
+    <path android:fillColor="#38BDF8" android:pathData="M18,39h5v4h-5z M18,47h5v4h-5z" />
+</vector>

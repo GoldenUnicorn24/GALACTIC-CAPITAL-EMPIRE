@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="90dp"
+    android:viewportWidth="160"
+    android:viewportHeight="90">
+    <!-- LAAT/i Republic Gunship -->
+    <path android:fillColor="#0B192C" android:strokeColor="#38BDF8" android:strokeWidth="1.4"
+        android:pathData="M140,45 L104,34 L76,12 L52,14 L64,34 L24,36 L20,45 L24,54 L64,56 L52,76 L76,78 L104,56 Z" />
+    <path android:fillColor="#DC2626" android:pathData="M108,39 L44,39 L44,51 L108,51 Z" />
+    <path android:fillColor="#10B981" android:pathData="M62,15h8v4h-8z M62,71h8v4h-8z" />
+</vector>
