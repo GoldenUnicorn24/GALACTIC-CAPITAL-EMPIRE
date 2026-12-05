@@ -317,8 +317,9 @@ private fun StartFundingFields(draft: CareerDraft, sandbox: Boolean, change: (Ca
         ToggleField("Individuelles Startvermögen (alternative Startbedingungen)", draft.privateStartCashCents != null) {
             change(draft.copy(privateStartCashCents = if (it) CareerEngine.startCashCents(draft, sandbox) else null))
         }
-        if (draft.privateStartCashCents != null) {
-            CreditField("Privates Startguthaben (Cr)", draft.privateStartCashCents) { change(draft.copy(privateStartCashCents = it)) }
+        val customCash = draft.privateStartCashCents
+        if (customCash != null) {
+            CreditField("Privates Startguthaben (Cr)", customCash) { change(draft.copy(privateStartCashCents = it)) }
         }
         val cash = CareerEngine.startCashCents(draft, sandbox)
         Text("Verfügbar vor Gründung: ${fmtCredits(cash / 100.0)}", style = MaterialTheme.typography.titleSmall)
