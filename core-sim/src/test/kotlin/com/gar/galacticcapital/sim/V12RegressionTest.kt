@@ -146,6 +146,33 @@ class V12RegressionTest {
     }
 
     @Test
+    fun `short borrow and financed buy conserve cash and delivered stock on their full round trips`() {
+        val before = SimulationEngine.newGame()
+        val margin = MatchingEngine.submitOrder(before, "kdy", "player", OrderOwnerType.PLAYER_PRIVATE,
+            OrderSide.BUY, OrderType.MARKET, 40, leverage = 2.0)
+        val position = margin.marginPositions.single()
+        assertTrue(position.backedByExchange)
+        assertEquals(40L, position.quantity)
+        assertEquals(before.companies.getValue("kdy").totalShares, shares(margin, "kdy") + position.quantity)
+        assertEquals(exchangeCash(before), exchangeCash(margin), 0.001)
+        val closed = MatchingEngine.closeMarginPosition(margin, position.id)
+        assertTrue(closed.marginPositions.isEmpty())
+        assertEquals(before.companies.getValue("kdy").totalShares, shares(closed, "kdy"))
+        assertEquals(exchangeCash(before), exchangeCash(closed), 0.001)
+
+        val short = MatchingEngine.submitOrder(closed, "cec", "player", OrderOwnerType.PLAYER_PRIVATE,
+            OrderSide.SELL, OrderType.MARKET, 30, isShortSell = true)
+        val loan = short.shortPositions.single()
+        assertTrue(loan.backedByExchange)
+        assertEquals(before.companies.getValue("cec").totalShares, shares(short, "cec"))
+        assertEquals(exchangeCash(closed), exchangeCash(short) + loan.collateralLocked + loan.quantity * loan.entryPrice, 0.001)
+        val covered = MatchingEngine.closeShortPosition(short, loan.id)
+        assertTrue(covered.shortPositions.isEmpty())
+        assertEquals(before.companies.getValue("cec").totalShares, shares(covered, "cec"))
+        assertEquals(exchangeCash(closed), exchangeCash(covered), 0.001)
+    }
+
+    @Test
     fun `personal founder funds and industrial assets reconcile through a sale and reload`() {
         val player = CharacterProfile("Ira", career = CareerPath.JEDI, forceSensitive = true, faction = FactionId.REPUBLIC)
         val friends = listOf(

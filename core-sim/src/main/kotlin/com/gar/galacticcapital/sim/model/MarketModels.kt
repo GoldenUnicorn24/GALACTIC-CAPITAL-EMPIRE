@@ -187,7 +187,8 @@ data class ShortPosition(
     val quantity: Long,
     val entryPrice: Double,
     val collateralLocked: Double,
-    val openedDay: Long
+    val openedDay: Long,
+    val backedByExchange: Boolean = false
 )
 
 @Serializable
@@ -202,7 +203,8 @@ data class MarginPosition(
     val borrowedAmount: Double,
     val marginLocked: Double,
     val maintenanceMarginRatio: Double = 0.25,
-    val openedDay: Long
+    val openedDay: Long,
+    val backedByExchange: Boolean = false
 )
 
 @Serializable

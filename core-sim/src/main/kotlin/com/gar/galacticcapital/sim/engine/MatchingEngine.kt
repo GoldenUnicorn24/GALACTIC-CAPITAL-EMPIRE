@@ -61,6 +61,8 @@ object MatchingEngine {
         if (!company.isListed || company.isBankrupt) return state
 
         val safeLeverage = leverage.coerceIn(1.0, 5.0)
+        if (safeLeverage > 1.0 && (ownerType != OrderOwnerType.PLAYER_PRIVATE || side != OrderSide.BUY) ||
+            isShortSell && (ownerType != OrderOwnerType.PLAYER_PRIVATE || side != OrderSide.SELL)) return state
         val estPrice = limitPrice ?: company.currentPrice
 
         // Pre-trade solvency & inventory checks (prevents unintended money/share creation!)
@@ -121,8 +123,8 @@ object MatchingEngine {
                 val refPrice = ord.limitPrice ?: state.companies[ord.companyId]?.currentPrice ?: 0.0
                 val notional = ord.remainingQuantity * refPrice
                 when {
-                    ord.side == OrderSide.BUY -> (notional / ord.leverage.coerceAtLeast(1.0)) * (1.0 + COMMISSION_RATE)
-                    ord.isShortSell -> notional * 0.50
+                    ord.side == OrderSide.BUY -> notional / ord.leverage.coerceAtLeast(1.0) + notional * COMMISSION_RATE
+                    ord.isShortSell -> notional * (0.50 + COMMISSION_RATE)
                     else -> 0.0
                 }
             }
@@ -151,15 +153,18 @@ object MatchingEngine {
         includeReservations: Boolean = true
     ): Boolean {
         val notional = quantity * estPrice
-        val requiredCash = (notional / leverage) * (1.0 + COMMISSION_RATE)
+        val requiredCash = notional / leverage + notional * COMMISSION_RATE
         val resCash = if (includeReservations) reservedCashFor(state, ownerId, ownerType) else 0.0
         val resShares = if (includeReservations) reservedSharesFor(state, ownerId, ownerType, company.id) else 0L
         return when (ownerType) {
             OrderOwnerType.PLAYER_PRIVATE -> {
                 if (side == OrderSide.BUY) {
-                    (state.personal.cash - resCash) >= requiredCash
+                    (state.personal.cash - resCash) >= requiredCash &&
+                        (leverage <= 1.0 || state.marketMaker.cash - reservedCashFor(state, "market_maker", OrderOwnerType.MARKET_MAKER) >= notional - notional / leverage)
                 } else if (isShortSell) {
-                    (state.personal.cash - resCash) >= notional * 0.50
+                    val stockOnLoan = (state.marketMaker.holdings[company.id] ?: 0L) -
+                        reservedSharesFor(state, "market_maker", OrderOwnerType.MARKET_MAKER, company.id)
+                    (state.personal.cash - resCash) >= notional * (0.50 + COMMISSION_RATE) && stockOnLoan >= quantity
                 } else {
                     ((state.personal.holdings[company.id]?.shares ?: 0L) - resShares) >= quantity
                 }
@@ -438,7 +443,10 @@ object MatchingEngine {
                 val marginReq = (gross / buy.leverage) + fee
                 if (s.personal.cash < marginReq) return null
                 val newCash = s.personal.cash - marginReq
-                if (buy.leverage > 1.01) {
+                if (buy.leverage > 1.0) {
+                    val borrowed = gross - gross / buy.leverage
+                    val funding = s.marketMaker.cash - reservedCashFor(s, "market_maker", OrderOwnerType.MARKET_MAKER)
+                    if (funding < borrowed) return null
                     val (mpId, nextC) = s.nextId("mgn")
                     val mp = MarginPosition(
                         id = mpId,
@@ -448,14 +456,16 @@ object MatchingEngine {
                         quantity = qty,
                         entryPrice = price,
                         leverage = buy.leverage,
-                        borrowedAmount = gross - (gross / buy.leverage),
+                        borrowedAmount = borrowed,
                         marginLocked = gross / buy.leverage,
-                        openedDay = s.date.totalDaysElapsed
+                        openedDay = s.date.totalDaysElapsed,
+                        backedByExchange = true
                     )
                     s = s.copy(
                         nextIdCounter = nextC,
                         personal = s.personal.copy(cash = newCash),
-                        marginPositions = s.marginPositions + mp
+                        marginPositions = s.marginPositions + mp,
+                        marketMaker = s.marketMaker.copy(cash = s.marketMaker.cash - borrowed)
                     )
                 } else {
                     val cur = s.personal.holdings[company.id]
@@ -499,6 +509,10 @@ object MatchingEngine {
                 if (sell.isShortSell) {
                     val collateral = gross * 0.50
                     if (s.personal.cash < collateral + fee) return null
+                    val available = (s.marketMaker.holdings[company.id] ?: 0L) -
+                        reservedSharesFor(s, "market_maker", OrderOwnerType.MARKET_MAKER, company.id)
+                    if (available < qty) return null
+                    s = settleMarketParticipant(s, OrderOwnerType.MARKET_MAKER, company.id, -qty, 0.0) ?: return null
                     val (spId, nextC) = s.nextId("shrt")
                     val sp = ShortPosition(
                         id = spId,
@@ -508,7 +522,8 @@ object MatchingEngine {
                         quantity = qty,
                         entryPrice = price,
                         collateralLocked = collateral,
-                        openedDay = s.date.totalDaysElapsed
+                        openedDay = s.date.totalDaysElapsed,
+                        backedByExchange = true
                     )
                     s = s.copy(
                         nextIdCounter = nextC,
@@ -599,13 +614,22 @@ object MatchingEngine {
         val pos = state.shortPositions.find { it.id == shortId } ?: return state
         val company = state.companies[pos.companyId] ?: return state
         val pnl = (pos.entryPrice - company.currentPrice) * pos.quantity
-        val returnedCash = (pos.collateralLocked + pnl).coerceAtLeast(0.0)
-        return state.copy(
-            personal = state.personal.copy(
-                cash = state.personal.cash + returnedCash,
-                realizedPnl = state.personal.realizedPnl + pnl
-            ),
-            shortPositions = state.shortPositions.filterNot { it.id == shortId }
+        val returnedCash = pos.collateralLocked + pnl
+        var settled = state
+        if (pos.backedByExchange) {
+            val available = (state.retailAccount.holdings[company.id] ?: 0L) -
+                reservedSharesFor(state, "retail_pool", OrderOwnerType.RETAIL_POOL, company.id)
+            val spendable = state.personal.cash - reservedCashFor(state, "player", OrderOwnerType.PLAYER_PRIVATE)
+            if (available < pos.quantity || spendable + returnedCash < 0.0) return state
+            settled = settleMarketParticipant(settled, OrderOwnerType.RETAIL_POOL, company.id, -pos.quantity,
+                company.currentPrice * pos.quantity) ?: return state
+            settled = settleMarketParticipant(settled, OrderOwnerType.MARKET_MAKER, company.id, pos.quantity, 0.0) ?: return state
+        }
+        val privateCredit = if (pos.backedByExchange) returnedCash else returnedCash.coerceAtLeast(0.0)
+        return settled.copy(
+            personal = settled.personal.copy(cash = settled.personal.cash + privateCredit,
+                realizedPnl = settled.personal.realizedPnl + pnl),
+            shortPositions = settled.shortPositions.filterNot { it.id == shortId }
         )
     }
 
@@ -615,12 +639,17 @@ object MatchingEngine {
         val currentValue = pos.quantity * company.currentPrice
         val equityReturned = (currentValue - pos.borrowedAmount).coerceAtLeast(0.0)
         val pnl = equityReturned - pos.marginLocked
-        return state.copy(
-            personal = state.personal.copy(
-                cash = state.personal.cash + equityReturned,
-                realizedPnl = state.personal.realizedPnl + pnl
-            ),
-            marginPositions = state.marginPositions.filterNot { it.id == marginId }
+        var settled = state
+        if (pos.backedByExchange) {
+            val spendable = state.marketMaker.cash - reservedCashFor(state, "market_maker", OrderOwnerType.MARKET_MAKER)
+            if (spendable < equityReturned) return state
+            settled = settleMarketParticipant(state, OrderOwnerType.MARKET_MAKER, company.id, pos.quantity, -equityReturned)
+                ?: return state
+        }
+        return settled.copy(
+            personal = settled.personal.copy(cash = settled.personal.cash + equityReturned,
+                realizedPnl = settled.personal.realizedPnl + pnl),
+            marginPositions = settled.marginPositions.filterNot { it.id == marginId }
         )
     }
 
@@ -724,7 +753,8 @@ object MatchingEngine {
         val makerShares = state.marketMaker.holdings["gar"] ?: 0L
         val retailShares = state.retailAccount.holdings["gar"] ?: 0L
         val treasuryShares = state.gar.treasuryHoldings["gar"]?.shares ?: 0L
-        val allShares = makerShares + retailShares + treasuryShares + (state.personal.holdings["gar"]?.shares ?: 0L) +
+        val marginShares = state.marginPositions.filter { it.companyId == "gar" && it.backedByExchange }.sumOf { it.quantity }
+        val allShares = makerShares + retailShares + treasuryShares + marginShares + (state.personal.holdings["gar"]?.shares ?: 0L) +
             state.aiInvestors.values.sumOf { it.holdings["gar"] ?: 0L }
         if (allShares != gar.totalShares) return state
         val totalPayout = (gar.totalShares - treasuryShares) * dividendPerShare
@@ -739,7 +769,7 @@ object MatchingEngine {
             categoryDe = "Dividende"
         )
         val playerShares = s.personal.holdings["gar"]?.shares ?: 0L
-        val playerDiv = playerShares * dividendPerShare
+        val playerDiv = (playerShares + marginShares) * dividendPerShare
         s = s.copy(
             personal = s.personal.copy(
                 cash = s.personal.cash + playerDiv,

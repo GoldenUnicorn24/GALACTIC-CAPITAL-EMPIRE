@@ -52,7 +52,9 @@ object CorporateEquityEngine {
         val listing = requireNotNull(state.companies[firm.id]) { "Die Corporation ist noch nicht börsennotiert." }
         require(centsPerShare in 1..100_000) { "Die Dividende pro Aktie ist ungültig." }
         val owned = firm.charter.founders.filter { it.personId != CareerEngine.PLAYER_ID }.associate { it.personId to it.shares.toLong() }
-        val playerShares = state.personal.holdings[firm.id]?.shares ?: 0L
+        val playerShares = (state.personal.holdings[firm.id]?.shares ?: 0L) + state.marginPositions.filter {
+            it.companyId == firm.id && it.backedByExchange
+        }.sumOf { it.quantity }
         val makerShares = state.marketMaker.holdings[firm.id] ?: 0L
         val retailShares = state.retailAccount.holdings[firm.id] ?: 0L
         val garShares = state.gar.treasuryHoldings[firm.id]?.shares ?: 0L

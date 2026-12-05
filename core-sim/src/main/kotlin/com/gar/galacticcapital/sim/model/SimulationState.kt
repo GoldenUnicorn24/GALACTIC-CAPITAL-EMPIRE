@@ -158,6 +158,8 @@ data class SimulationState(
             amt * rate
         }
         val commodityValue = commodities.values.sumOf { it.privateInventory * it.galacticSpotPrice }
+        val marginEquity = marginPositions.sumOf { (companies[it.companyId]?.currentPrice ?: it.entryPrice) * it.quantity - it.borrowedAmount }
+        val shortEquity = shortPositions.sumOf { it.collateralLocked + (it.entryPrice - (companies[it.companyId]?.currentPrice ?: it.entryPrice)) * it.quantity }
         return personal.cash +
             privateStockPortfolioValue() +
             privateBondsValue() +
@@ -165,7 +167,7 @@ data class SimulationState(
             privateRealEstateValue() +
             privateEquityValue() +
             fxValue +
-            commodityValue -
+            commodityValue + marginEquity + shortEquity -
             personal.privateLoansOutstanding
     }
 
