@@ -1,6 +1,8 @@
-# GAR – GALACTIC CAPITAL EMPIRE (Version 1.0)
+# Galactic Capital Empire
 
 Nativer Android-Wirtschafts-, Börsen- und Militärsimulator im Star-Wars-Klonkriege-Szenario (Start: 22 VSY, alternative Zeitlinie ohne festes Spielende).
+
+Die native Android-App hat in V1.2 einen Karriereassistenten, getrennte Organisationskonten, regelbasierte Beschaffung sowie eigene Corporations mit Produktentwicklung und Börsengang. Der [V1.2-Abnahmebericht](docs/HANDOFF_V1_2.md) dokumentiert den geprüften Entwicklungsbuild und die offenen FINAL-Kriterien.
 
 ## Highlights Version 1.0
 

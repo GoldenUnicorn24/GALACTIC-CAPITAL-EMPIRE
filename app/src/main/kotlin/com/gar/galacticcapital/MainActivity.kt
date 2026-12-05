@@ -107,6 +107,11 @@ private fun GalacticCapitalApp(vm: GameViewModel) {
     var showTimeSheet by remember { mutableStateOf(false) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    val creatingCareer = navigator.currentRoute is AppRoute.CareerWizard
+    LaunchedEffect(creatingCareer) {
+        if (creatingCareer) vm.setSpeed(SimulationSpeed.PAUSED)
+    }
+
     BackHandler(enabled = navigator.canGoBack) {
         navigator.popBack()
     }
@@ -154,8 +159,7 @@ private fun GalacticCapitalApp(vm: GameViewModel) {
                     )
                 },
                 actions = {
-                    // Single compact, 48dp touch-target Date + Speed pill opening TimeControlBottomSheet
-                    Row(
+                    if (!creatingCareer) Row(
                         modifier = Modifier
                             .padding(end = 10.dp)
                             .defaultMinSize(minHeight = 42.dp)
@@ -183,7 +187,7 @@ private fun GalacticCapitalApp(vm: GameViewModel) {
             )
         },
         bottomBar = {
-            if (!isLandscape) {
+            if (!isLandscape && !creatingCareer) {
                 NavigationBar(
                     containerColor = GarColors.DeepNavy,
                     tonalElevation = 0.dp
@@ -213,7 +217,7 @@ private fun GalacticCapitalApp(vm: GameViewModel) {
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (isLandscape) {
+            if (isLandscape && !creatingCareer) {
                 NavigationRail(containerColor = GarColors.DeepNavy) {
                     AppTab.entries.forEach { tab ->
                         val selected = navigator.activeTab == tab

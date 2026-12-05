@@ -60,6 +60,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     private var simLoopJob: Job? = null
     private var ticksSinceAutoSave = 0
+    private var hasActiveSlot = false
 
     init {
         WorkManager.getInstance(application).cancelUniqueWork("gar_offline_sim")
@@ -75,6 +76,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                             SimulationEngine.applyOfflineElapsedTime(loaded, elapsed, loaded.savedSpeed)
                         }
                         if (progressed !== loaded) repo.saveState(latest.slotId, progressed.copy(savedSpeed = SimulationSpeed.PAUSED))
+                        hasActiveSlot = true
                         _activeSlotId.value = latest.slotId
                         _state.value = progressed
                         if (progressed.date.totalDaysElapsed > 0L) {
@@ -102,7 +104,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 val delayMs = (1000.0 / curSpeed.daysPerSecond).toLong().coerceAtLeast(30L)
                 delay(delayMs)
                 stateMutex.withLock {
-                    if (_speed.value == SimulationSpeed.PAUSED) return@withLock
+                    if (!hasActiveSlot || _speed.value == SimulationSpeed.PAUSED) return@withLock
                     _state.value = SimulationEngine.stepDay(_state.value)
                     ticksSinceAutoSave++
                     if (ticksSinceAutoSave >= 10) {
@@ -174,6 +176,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun saveCurrentSlot() {
         viewModelScope.launch(Dispatchers.IO) {
             val snapshot = stateMutex.withLock {
+                if (!hasActiveSlot) return@launch
                 val captured = _state.value.copy(savedSpeed = _speed.value)
                 repo.saveState(_activeSlotId.value, captured)
                 captured
@@ -188,6 +191,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 val newId = "slot_${java.util.UUID.randomUUID()}"
                 repo.saveState(newId, campaign)
                 _speed.value = SimulationSpeed.PAUSED
+                hasActiveSlot = true
                 _activeSlotId.value = newId
                 _state.value = campaign
                 _showOnboarding.value = false
@@ -237,6 +241,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 if (loaded != null) {
                     _speed.value = SimulationSpeed.PAUSED
                     ticksSinceAutoSave = 0
+                    hasActiveSlot = true
                     _activeSlotId.value = slotId
                     _state.value = loaded
                     _showOnboarding.value = false
@@ -300,6 +305,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 stateMutex.withLock {
                     repo.saveState(newId, restored)
                     _speed.value = SimulationSpeed.PAUSED
+                    hasActiveSlot = true
                     _activeSlotId.value = newId
                     _state.value = restored
                     _showOnboarding.value = false
