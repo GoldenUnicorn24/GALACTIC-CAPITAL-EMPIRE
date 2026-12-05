@@ -60,3 +60,31 @@ Basis: Gemini V1.0, Commit b8d60fa9e5e45a5f6cb3f5776e3052d5d3a86acf. Ausschließ
 7. docs/HANDOFF_V1_1.md mit umgesetzten Features, tatsächlichen Testbefehlen und Ergebnissen, Asset-Inventar, Migration und noch offenen Punkten. V1.1 FINAL nur als freigabereif bezeichnen, wenn kritische Kriterien tatsächlich erfüllt sind.
 
 Beginne mit der Implementierung und arbeite die Anforderungen ab. Liefere nicht ausschließlich einen Plan. Falls die verfügbare Umgebung einzelne Arbeiten verhindert, sichere den funktionsfähigen Teilstand, beschreibe den konkreten Blocker und markiere ausstehende Abnahmepunkte ehrlich.
+
+
+## PRIORITÄTSÄNDERUNG: MOBILE-FIRST UI / UX KOMPLETTUMBAU (Nutzerfeedback 05.12.2026)
+Der Nutzer hat V1.0 auf dem Handy ausprobiert und findet die gesamte Oberfläche extrem unübersichtlich. Dieser Punkt ist ein Release-Blocker für V1.1 FINAL. Die bestehende UI darf nicht lediglich umgefärbt oder um weitere Menüs erweitert werden. Die folgenden Vorgaben haben Vorrang gegenüber früheren Forderungen nach einem besonders dichten Terminal-Layout. Funktionsumfang erhalten, Komplexität erst bei Bedarf offenlegen.
+
+### Nachgewiesene Probleme aus V1.0
+- MainActivity.kt: sieben horizontal scrollende Hauptmodule, Navigationstext 9sp, globale Telemetrie und viele Zeittasten mit 10sp auf einer Zeile; wichtige Funktionen außerhalb des sichtbaren Bereichs.
+- ExchangeAndTradingScreen.kt: Kursdetail, Chart, Orderbuch, alle Orderoptionen, Hebel, offene Orders und erst danach Unternehmenssuche in derselben langen Ansicht.
+- FleetAndBattlesScreen.kt: zahlreiche horizontale Buttonleisten, Schiffsklassen-/Planetenwahl per Chips, viele Aktionen direkt an jeder Schiffskarte; kleine 10–12sp Beschriftungen.
+- Prüfe auch alle übrigen Screens und gemeinsamen TerminalComponents/GarTheme auf dieselben Muster.
+
+### Verbindliche Informationsarchitektur
+- Hochformat als primäres Produktlayout. Fünf dauerhaft sichtbare Hauptziele ohne horizontales Scrollen: Start, Börse, Militär, Wirtschaft, Mehr. Nutze echte Navigation mit Back-Stack und rememberSaveable bzw. stabilem Zustand, nicht nur unbeschriftete Icons oder einen Index.
+- Start: GAR-Kurs als Hero, Tagesänderung und interaktiver Chart; kompakte getrennte Kennzahlen GAR-Kasse, privates Vermögen, Flottenstärke. Schnellaktionen Aktie handeln, Schiff bauen, Bericht erstellen. Maximal wenige priorisierte Meldungen, Rest unter Alle anzeigen. Kurzes überspringbares Onboarding (Unterschied privates Depot/GAR, Zeitsteuerung, Handel).
+- Börse: zuerst Watchlist/Marktübersicht mit Suchfeld, GAR angeheftet, Filter/Sortierung über Dialog oder Bottom Sheet. Tap auf Aktie öffnet separate Detailseite mit Kurs, Chart, Unternehmen, News, Orderbuch. Kaufen/Verkaufen als klare feste Hauptaktionen; eigenes Orderticket mit Menge, Preis, Gesamtkosten, verfügbaren Mitteln, Bestätigung. Hebel, Short, Stop/Trailing etc. unter Erweitert. Depot und offene Orders klar auffindbar.
+- Militär: Übersicht Flotte, Werften, Schlachten, Schiffskatalog. Schiffe in übersichtlicher Bildliste; Tap öffnet Schiffsakte. Seltene Aktionen im Aktionsmenü. Neubau als geführter Ablauf Schiffsklasse (Suchliste/Bild/Filter) → Werft → Anzahl/Name → Kosten/Ressourcen/Zeit → Bestätigen. Schlachten analog mit Vorschau und Ergebnis.
+- Wirtschaft: GAR-Finanzen, Handel/Routen, Rohstoffe, Unternehmen/Beteiligungen, Banken, Verträge und übrige Anlageklassen als klar benannte Unterziele. Bilanz und GuV in eigenen Detailansichten.
+- Mehr: Berichte/Nachrichten, Aktionäre, Senat/Diplomatie, KI-Stab, Chronik, Editor, Spielstände, Einstellungen. Editor/Sandbox nicht mit alltäglichen Spielaktionen vermischen.
+- Global nur eine kompakte Kopfzeile mit Seitenname und Datum/Zeitsymbol; Pause/Tempo/Tag-vorwärts in eigenem leicht zugänglichem Menü. Suchbare Ziel- und Objektwahl, kein Durchwischen von dutzenden Chips.
+- Auf jeder Seite eine erkennbare Hauptaktion, klare Seitentitel, Zurück-Navigation, verständliche deutsche Begriffe, visuelles Feedback, nachvollziehbare Fehlermeldungen, Leerzustände mit nächstem Schritt. Irreversible Aktionen mit Kosten-/Folgenvorschau und Bestätigung.
+
+### Designsystem und Abnahme
+- Kein flächendeckender Monospace und keine durchgehenden Rahmen/Hologramm-Effekte. Marineblau/Schwarz, gezielte Republik-Akzente, ruhige moderne Typografie; Monospace nur bei ausgewählten Finanzzahlen. Primäre Texte 14–16sp, sekundär 12–14sp, Seitentitel 20–24sp, wichtige Kennzahlen 28–36sp; Schrift-Skalierung respektieren. Touchziele mindestens 48dp. Kontrast und Status nicht allein durch Farbe.
+- Progressive Disclosure: Übersicht → Details → Aktion. Maximal 1–2 primäre Aktionen pro Ansicht; keine horizontal scrollende Hauptnavigation, keine abgeschnittenen Texte oder unlesbar kleinen Buttons. Tabellen auf schmalen Geräten als lesbare Listen; optionale dichte Expertenansicht im Querformat/Tablet.
+- Erstelle zuerst die neue Navigation und wiederverwendbare Komponenten; migriere ALLE Screens, nicht nur Start. Erhalte sämtliche Engine-Funktionen zugänglich.
+- UI-Abnahme auf ca. 360dp, 412dp und Querformat, mit Schriftgrößenskalierung. Prüfe Back-Stack, Tastatur, Scrollposition, Dialoge, lange Namen, Währungswerte, Kontrast, Touchziele und Screenshots.
+- Kernaufgaben müssen ohne Handbuch nachvollziehbar sein: GAR-Kurs finden (Start); andere Aktie kaufen (Börse → Aktie → Kaufen); Venator bestellen (Militär → Werften → Neubau); Bericht erstellen (Start-Schnellaktion oder Mehr → Berichte); privates Depot/GAR-Kasse unterscheiden; Pause finden; Spiel speichern. Jede Aufgabe im echten UI prüfen; keine behauptete Abnahme ohne Test. Screenshots der wichtigsten Seiten in der Übergabe dokumentieren.
+- Eine hübsche, aber unübersichtliche V1.1 ist nicht akzeptabel. Mobile Bedienbarkeit ist gleichrangig mit korrekter Engine und APK-Build.
