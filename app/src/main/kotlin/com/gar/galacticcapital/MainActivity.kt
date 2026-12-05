@@ -3,34 +3,37 @@ package com.gar.galacticcapital
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gar.galacticcapital.data.SaveSlotEntity
 import com.gar.galacticcapital.sim.model.SimulationSpeed
+import com.gar.galacticcapital.sim.model.SimulationState
+import com.gar.galacticcapital.ui.components.TimeControlBottomSheet
+import com.gar.galacticcapital.ui.navigation.*
 import com.gar.galacticcapital.ui.screens.*
-import com.gar.galacticcapital.ui.theme.*
+import com.gar.galacticcapital.ui.theme.GarColors
+import com.gar.galacticcapital.ui.theme.GarTheme
 import com.gar.galacticcapital.viewmodel.GameViewModel
-
-private data class NavModule(val label: String, val icon: ImageVector)
 
 class MainActivity : ComponentActivity() {
 
@@ -40,7 +43,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             GarTheme {
-                GalacticCapitalRoot(vm)
+                GalacticCapitalApp(vm)
             }
         }
     }
@@ -51,179 +54,207 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GalacticCapitalRoot(vm: GameViewModel) {
+private fun GalacticCapitalApp(vm: GameViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val speed by vm.speed.collectAsStateWithLifecycle()
     val saveSlots by vm.saveSlots.collectAsStateWithLifecycle()
-    val banner by vm.statusBanner.collectAsStateWithLifecycle()
+    val feedback by vm.feedback.collectAsStateWithLifecycle()
+    val showOnboarding by vm.showOnboarding.collectAsStateWithLifecycle()
+    val llmReply by vm.llmReply.collectAsStateWithLifecycle()
+    val llmLoading by vm.llmLoading.collectAsStateWithLifecycle()
 
-    var selectedModule by remember { mutableIntStateOf(0) }
+    val navigator = rememberAppNavigator()
+    var showTimeSheet by remember { mutableStateOf(false) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    val modules = remember {
-        listOf(
-            NavModule("Zentrale", Icons.Default.Dashboard),
-            NavModule("Börse", Icons.Default.CandlestickChart),
-            NavModule("Finanzen", Icons.Default.AccountBalance),
-            NavModule("Flotte", Icons.Default.RocketLaunch),
-            NavModule("Galaxis", Icons.Default.Public),
-            NavModule("Politik & KI", Icons.Default.Gavel),
-            NavModule("Editor & Save", Icons.Default.Tune)
-        )
+    BackHandler(enabled = navigator.canGoBack) {
+        navigator.popBack()
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(GarColors.Obsidian)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        // Persistent High-Command Top Telemetry & Simulation Speed Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(GarColors.DeepNavy)
-                .border(1.dp, GarColors.BorderHairline)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("GAR • GALACTIC CAPITAL EMPIRE", color = GarColors.HoloBlue, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
-                Text("${state.date.formatGerman()}  |  GAR ${fmtPrice(state.garCompany()?.currentPrice ?: 100.0)}  |  Privat ${fmtCredits(state.personal.cash)}", color = GarColors.TextPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(feedback) {
+        val fb = feedback ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(
+            message = fb.message,
+            duration = SnackbarDuration.Short
+        )
+        vm.clearFeedback()
+    }
+
+    Scaffold(
+        containerColor = GarColors.Obsidian,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = if (feedback?.isError == true) GarColors.MarketRedSoft else GarColors.PanelBgElevated,
+                    contentColor = GarColors.TextPrimary
+                )
             }
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf(SimulationSpeed.PAUSED, SimulationSpeed.X1, SimulationSpeed.X5, SimulationSpeed.X20, SimulationSpeed.X100).forEach { sp ->
-                    val active = speed == sp
-                    Box(
+        },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = GarColors.DeepNavy,
+                    titleContentColor = GarColors.TextPrimary
+                ),
+                navigationIcon = {
+                    if (navigator.canGoBack) {
+                        IconButton(onClick = { navigator.popBack() }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", tint = GarColors.TextPrimary)
+                        }
+                    }
+                },
+                title = {
+                    Text(
+                        text = navigator.currentRoute.titleDe,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                actions = {
+                    // Single compact, 48dp touch-target Date + Speed pill opening TimeControlBottomSheet
+                    Row(
                         modifier = Modifier
-                            .background(if (active) GarColors.HoloBlue else GarColors.PanelBg, RoundedCornerShape(2.dp))
-                            .border(1.dp, if (active) GarColors.HoloCyan else GarColors.BorderHairline, RoundedCornerShape(2.dp))
-                            .clickable { vm.setSpeed(sp) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .padding(end = 10.dp)
+                            .defaultMinSize(minHeight = 42.dp)
+                            .background(GarColors.PanelBgElevated, RoundedCornerShape(10.dp))
+                            .clickable { showTimeSheet = true }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (sp == SimulationSpeed.PAUSED) "⏸" else sp.labelDe,
-                            color = if (active) GarColors.Obsidian else GarColors.TextPrimary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            text = state.date.formatGerman(),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = GarColors.TextPrimary
+                        )
+                        Icon(
+                            imageVector = if (speed == SimulationSpeed.PAUSED) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Zeitsteuerung",
+                            tint = if (speed == SimulationSpeed.PAUSED) GarColors.WarningAmber else GarColors.MarketGreen,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .background(GarColors.PanelBgElevated, RoundedCornerShape(2.dp))
-                        .border(1.dp, GarColors.RepublicRed, RoundedCornerShape(2.dp))
-                        .clickable { vm.stepOneDay() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
+        },
+        bottomBar = {
+            if (!isLandscape) {
+                NavigationBar(
+                    containerColor = GarColors.DeepNavy,
+                    tonalElevation = 0.dp
                 ) {
-                    Text("+1T", color = GarColors.RepublicRed, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                }
-            }
-        }
-
-        // Optional status notification banner
-        if (banner != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(GarColors.HoloBlue.copy(alpha = 0.16f))
-                    .clickable { vm.clearBanner() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(banner!!, color = GarColors.HoloCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
-                Text("✕", color = GarColors.TextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            }
-        }
-
-        // Adaptive Layout: Landscape uses NavigationRail, Portrait uses bottom Command Bar
-        if (isLandscape) {
-            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                Column(
-                    modifier = Modifier
-                        .width(96.dp)
-                        .fillMaxHeight()
-                        .background(GarColors.DeepNavy)
-                        .border(1.dp, GarColors.BorderHairline)
-                        .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    modules.forEachIndexed { idx, mod ->
-                        val active = selectedModule == idx
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(if (active) GarColors.HoloBlue.copy(alpha = 0.2f) else GarColors.DeepNavy)
-                                .clickable { selectedModule = idx }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(mod.icon, contentDescription = mod.label, tint = if (active) GarColors.HoloBlue else GarColors.TextSecondary, modifier = Modifier.size(16.dp))
-                            Text(mod.label, color = if (active) GarColors.HoloCyan else GarColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
-                        }
-                    }
-                }
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    ModuleHost(selectedModule, state, saveSlots, vm) { selectedModule = it }
-                }
-            }
-        } else {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                ModuleHost(selectedModule, state, saveSlots, vm) { selectedModule = it }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(GarColors.DeepNavy)
-                    .border(1.dp, GarColors.BorderHairline)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                modules.forEachIndexed { idx, mod ->
-                    val active = selectedModule == idx
-                    Column(
-                        modifier = Modifier
-                            .background(if (active) GarColors.HoloBlue.copy(alpha = 0.18f) else GarColors.PanelBg, RoundedCornerShape(2.dp))
-                            .border(1.dp, if (active) GarColors.HoloBlue else GarColors.BorderHairline, RoundedCornerShape(2.dp))
-                            .clickable { selectedModule = idx }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(mod.icon, contentDescription = mod.label, tint = if (active) GarColors.HoloCyan else GarColors.TextSecondary, modifier = Modifier.size(16.dp))
-                        Text(mod.label, color = if (active) GarColors.HoloCyan else GarColors.TextSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                    AppTab.entries.forEach { tab ->
+                        val selected = navigator.activeTab == tab
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { navigator.selectTab(tab) },
+                            icon = { Icon(tab.icon, contentDescription = tab.labelDe) },
+                            label = { Text(tab.labelDe, fontSize = 11.sp, maxLines = 1) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = GarColors.HoloBlue,
+                                selectedTextColor = GarColors.HoloBlue,
+                                unselectedIconColor = GarColors.TextSecondary,
+                                unselectedTextColor = GarColors.TextSecondary,
+                                indicatorColor = GarColors.HoloBlue.copy(alpha = 0.14f)
+                            )
+                        )
                     }
                 }
             }
         }
+    ) { innerPadding ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (isLandscape) {
+                NavigationRail(containerColor = GarColors.DeepNavy) {
+                    AppTab.entries.forEach { tab ->
+                        val selected = navigator.activeTab == tab
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { navigator.selectTab(tab) },
+                            icon = { Icon(tab.icon, contentDescription = tab.labelDe) },
+                            label = { Text(tab.labelDe, fontSize = 11.sp) }
+                        )
+                    }
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                RouteContentHost(
+                    route = navigator.currentRoute,
+                    state = state,
+                    saveSlots = saveSlots,
+                    showOnboarding = showOnboarding,
+                    llmReply = llmReply,
+                    llmLoading = llmLoading,
+                    vm = vm,
+                    navigator = navigator
+                )
+            }
+        }
+    }
+
+    if (showTimeSheet) {
+        TimeControlBottomSheet(
+            dateLabel = state.date.formatGerman(),
+            currentSpeed = speed,
+            onSelectSpeed = { vm.setSpeed(it) },
+            onStepDays = { vm.stepDays(it) },
+            onSaveNow = { vm.saveCurrentSlot() },
+            onDismiss = { showTimeSheet = false }
+        )
     }
 }
 
 @Composable
-private fun ModuleHost(
-    moduleIndex: Int,
-    state: com.gar.galacticcapital.sim.model.SimulationState,
-    saveSlots: List<com.gar.galacticcapital.data.SaveSlotEntity>,
+private fun RouteContentHost(
+    route: AppRoute,
+    state: SimulationState,
+    saveSlots: List<SaveSlotEntity>,
+    showOnboarding: Boolean,
+    llmReply: String?,
+    llmLoading: Boolean,
     vm: GameViewModel,
-    onNavigate: (Int) -> Unit
+    navigator: AppNavigator
 ) {
-    when (moduleIndex) {
-        0 -> CommandDashboardScreen(state, vm, onNavigate)
-        1 -> ExchangeAndTradingScreen(state, vm)
-        2 -> FinanceAndAccountingScreen(state, vm)
-        3 -> FleetAndBattlesScreen(state, vm)
-        4 -> GalaxyAndTradeScreen(state, vm)
-        5 -> PoliticsNewsStaffScreen(state, vm)
-        6 -> EditorAndSavesScreen(state, saveSlots, vm)
+    when (route) {
+        AppRoute.TabStart -> StartScreen(state, showOnboarding, vm::dismissOnboarding, navigator)
+        AppRoute.TabMarket -> MarketOverviewScreen(state, navigator)
+        is AppRoute.StockDetail -> StockDetailScreen(route.companyId, state, vm, navigator)
+        is AppRoute.OrderTicket -> OrderTicketScreen(route.companyId, route.side, state, vm, navigator)
+        AppRoute.PortfolioAndOrders -> PortfolioAndOrdersScreen(state, vm, navigator)
+
+        AppRoute.TabMilitary -> MilitaryHubScreen(state, navigator)
+        is AppRoute.ShipDetail -> ShipDetailScreen(route.shipId, state, vm, navigator)
+        AppRoute.ShipBuildWizard -> ShipBuildWizardScreen(state, vm, navigator)
+        AppRoute.Shipyards -> ShipyardsScreen(state, vm, navigator)
+        AppRoute.Battles -> BattlesScreen(state, vm)
+        AppRoute.ShipCatalogAndMarket -> ShipCatalogAndMarketScreen(state, vm)
+
+        AppRoute.TabEconomy -> EconomyHubScreen(state, navigator)
+        AppRoute.GarAccounting -> GarAccountingSubScreen(state, vm)
+        AppRoute.GalaxyAndTrade -> GalaxyAndTradeSubScreen(state, vm)
+        AppRoute.Commodities -> CommoditiesSubScreen(state, vm)
+        AppRoute.AdditionalMarkets -> AdditionalMarketsSubScreen(state, vm)
+        AppRoute.BankingAndMa -> BankingAndMaSubScreen(state, vm)
+
+        AppRoute.TabMore -> MoreHubScreen(state, saveSlots, navigator)
+        AppRoute.NewsAndReports -> NewsAndReportsSubScreen(state, vm)
+        AppRoute.CommandStaff -> CommandStaffSubScreen(state, llmReply, llmLoading, vm)
+        AppRoute.Shareholders -> ShareholdersSubScreen(state, vm)
+        AppRoute.SenateAndResearch -> SenateAndResearchSubScreen(state, vm)
+        AppRoute.Chronicle -> ChronicleSubScreen(state)
+        AppRoute.SavesAndCampaign -> SavesAndCampaignSubScreen(state, saveSlots, vm)
+        AppRoute.WorldEditor -> WorldEditorSubScreen(state, vm)
+        AppRoute.Settings -> SettingsSubScreen(state, vm)
     }
 }

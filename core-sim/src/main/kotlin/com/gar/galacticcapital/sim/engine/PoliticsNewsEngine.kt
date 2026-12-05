@@ -65,7 +65,7 @@ object PoliticsNewsEngine {
             news = (listOf(article) + state.news).take(300)
         )
 
-        // Immediate investor trust & sentiment shift for public reports
+        // Immediate investor trust & organic market order reaction for public reports
         if (visibility == VisibilityLevel.PUBLIC && effectiveSentiment != 0.0) {
             s = s.copy(
                 retailPool = s.retailPool.copy(
@@ -75,6 +75,9 @@ object PoliticsNewsEngine {
                     inv.copy(trustInPlayer = (inv.trustInPlayer + effectiveSentiment * 0.06).coerceIn(0.05, 0.99))
                 }
             )
+            for (cid in targets.take(3)) {
+                s = InvestorAiEngine.reactToCompanyEvent(s, cid, sentimentDelta = effectiveSentiment)
+            }
         }
         return s
     }

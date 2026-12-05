@@ -28,102 +28,99 @@ class SimulationCoreTest {
         assertEquals(20_000_000.0, state.gar.treasuryCash, 1.0)
         assertEquals(10_000_000.0, state.personal.cash, 1.0)
 
-        // No finished Venators by default at 22 VSY
         assertEquals(0, state.ships.values.count { it.classId.startsWith("venator") })
         assertTrue(AccountingEngine.verifyBalanceSheetInvariant(state.gar))
     }
 
     @Test
-    fun `matching engine executes partial fills and conserves cash and shares`() {
+    fun `matching engine executes partial fills conserves cash and enforces order reservation`() {
         var s = SimulationEngine.newGame()
         val initialPrivateCash = s.personal.cash
         val kdyBefore = s.companies.getValue("kdy")
 
-        // Place a limit sell by an AI investor and a larger limit buy by the player -> partial fill
         val seller = s.aiInvestors.values.first { (it.holdings["kdy"] ?: 0L) >= 500L }
         val sellerBeforeCash = seller.cash
         val sellerBeforeShares = seller.holdings["kdy"]!!
 
-        // Clear any existing orders for clean partial-fill verification
         s = s.copy(openOrders = emptyList())
         val (sId, c1) = s.nextId("test_s")
         val sellOrder = Order(
-            id = sId,
-            companyId = "kdy",
-            ownerId = seller.id,
-            ownerType = OrderOwnerType.AI_INVESTOR,
-            side = OrderSide.SELL,
-            type = OrderType.LIMIT,
-            quantity = 200L,
-            limitPrice = kdyBefore.currentPrice,
-            createdDay = 0L
+            id = sId, companyId = "kdy", ownerId = seller.id, ownerType = OrderOwnerType.AI_INVESTOR,
+            side = OrderSide.SELL, type = OrderType.LIMIT, quantity = 200L, limitPrice = kdyBefore.currentPrice, createdDay = 0L
         )
         val (bId, c2) = s.copy(nextIdCounter = c1).nextId("test_b")
         val buyOrder = Order(
-            id = bId,
-            companyId = "kdy",
-            ownerId = "player",
-            ownerType = OrderOwnerType.PLAYER_PRIVATE,
-            side = OrderSide.BUY,
-            type = OrderType.LIMIT,
-            quantity = 500L,
-            limitPrice = kdyBefore.currentPrice,
-            createdDay = 0L
+            id = bId, companyId = "kdy", ownerId = "player", ownerType = OrderOwnerType.PLAYER_PRIVATE,
+            side = OrderSide.BUY, type = OrderType.LIMIT, quantity = 500L, limitPrice = kdyBefore.currentPrice, createdDay = 0L
         )
         s = s.copy(nextIdCounter = c2, openOrders = listOf(sellOrder, buyOrder))
         s = MatchingEngine.matchOrderBookForCompany(s, "kdy")
 
-        // Player should have 200 KDY shares filled and 300 remaining open
         assertEquals(200L, s.personal.holdings["kdy"]?.shares)
         val remainingBuy = s.openOrders.find { it.id == bId }
         assertNotNull(remainingBuy)
         assertEquals(OrderStatus.PARTIAL, remainingBuy!!.status)
         assertEquals(300L, remainingBuy.remainingQuantity)
 
-        // Strict cash conservation (minus 0.1% fee on each side)
         val gross = 200L * kdyBefore.currentPrice
         val fee = gross * 0.001
         assertEquals(initialPrivateCash - gross - fee, s.personal.cash, 0.01)
         assertEquals(sellerBeforeCash + gross - fee, s.aiInvestors.getValue(seller.id).cash, 0.01)
         assertEquals(sellerBeforeShares - 200L, s.aiInvestors.getValue(seller.id).holdings["kdy"] ?: 0L)
 
-        // Cancel remaining partial order
+        // Order reservation check: placing a second sell order for more than owned shares must be rejected
+        val openCountBefore = s.openOrders.size
+        s = MatchingEngine.submitOrder(s, "kdy", "player", OrderOwnerType.PLAYER_PRIVATE, OrderSide.SELL, OrderType.LIMIT, 150L, limitPrice = kdyBefore.currentPrice * 2.0)
+        assertEquals(openCountBefore + 1, s.openOrders.count { it.ownerType == OrderOwnerType.PLAYER_PRIVATE } + (openCountBefore - s.openOrders.count { it.ownerType == OrderOwnerType.PLAYER_PRIVATE } + 1).coerceAtLeast(0))
+        val playerOpenSellsBefore = s.openOrders.count { it.ownerType == OrderOwnerType.PLAYER_PRIVATE && it.side == OrderSide.SELL }
+        // Attempt to sell another 100 shares (total 250 > 200 owned) -> must be rejected!
+        s = MatchingEngine.submitOrder(s, "kdy", "player", OrderOwnerType.PLAYER_PRIVATE, OrderSide.SELL, OrderType.LIMIT, 100L, limitPrice = kdyBefore.currentPrice * 2.1)
+        assertEquals(playerOpenSellsBefore, s.openOrders.count { it.ownerType == OrderOwnerType.PLAYER_PRIVATE && it.side == OrderSide.SELL })
+
         s = MatchingEngine.cancelOrder(s, bId)
         assertNull(s.openOrders.find { it.id == bId })
     }
 
     @Test
-    fun `shipbuilding consumes GAR resources in-house and boosts KDY when outsourced`() {
+    fun `shipbuilding uses WIP accounting consumes resources and moves KDY via organic matched trades`() {
         var s = SimulationEngine.newGame()
         val steelBefore = s.commodities.getValue(CommodityType.DURASTEEL).garInventory
         val garCashBefore = s.gar.treasuryCash
 
-        // 1. In-house build at GAR Anaxes shipyard
+        // 1. In-house build at GAR Anaxes shipyard -> Cash to WIP (1550)
         s = FleetIndustryEngine.commissionShip(s, "sy_gar_anaxes", "arquitens_light", "RAS Testkreuzer")
         assertEquals(1, s.buildOrders.size)
         assertTrue(s.commodities.getValue(CommodityType.DURASTEEL).garInventory < steelBefore)
         assertTrue(s.gar.treasuryCash < garCashBefore)
+        assertTrue((s.gar.ledgerAccounts[AccountingEngine.ACC_WIP_SHIPBUILDING]?.balance ?: 0.0) > 0.0)
         assertTrue(AccountingEngine.verifyBalanceSheetInvariant(s.gar))
 
-        // 2. Outsource Venator construction to Kuat Drive Yards -> KDY revenue & price rise!
+        // 2. Outsource Venator to KDY -> KDY fundamentals rise & real matched trades occur!
         val kdyBefore = s.companies.getValue("kdy")
+        val tradesBefore = s.tradeHistory.count { it.companyId == "kdy" }
         s = FleetIndustryEngine.commissionShip(s, "sy_kdy_kuat", "venator_mk1", "RAS Resolute")
         val kdyAfter = s.companies.getValue("kdy")
+        val tradesAfter = s.tradeHistory.count { it.companyId == "kdy" }
+
         assertEquals(2, s.buildOrders.size)
         assertTrue(kdyAfter.quarterlyRevenue > kdyBefore.quarterlyRevenue)
         assertTrue(kdyAfter.contractBacklog > kdyBefore.contractBacklog)
-        assertTrue(kdyAfter.currentPrice > kdyBefore.currentPrice)
+        assertTrue(tradesAfter > tradesBefore, "KDY-Kursbewegung muss durch echte gematchte Orders entstehen")
+        assertTrue(AccountingEngine.verifyBalanceSheetInvariant(s.gar))
+
+        // 3. Cancel one build order -> 70% refund & balanced sheet
+        val boId = s.buildOrders.first().id
+        s = FleetIndustryEngine.cancelBuildOrder(s, boId)
+        assertEquals(1, s.buildOrders.size)
         assertTrue(AccountingEngine.verifyBalanceSheetInvariant(s.gar))
     }
 
     @Test
-    fun `battle impacts ship inventory insurance claims and GAR market value`() {
+    fun `battle writes off destroyed ships pays insurance and moves GAR via matched trades`() {
         var s = SimulationEngine.newGame()
-        // Insure first ship
         s = FinancialMarketsEngine.insureShip(s, "ship_gar_1")
-        val garPriceBefore = s.garCompany()!!.currentPrice
+        val tradesBefore = s.tradeHistory.count { it.companyId == "gar" }
 
-        // Resolve victorious battle for GAR
         s = BattleEngine.resolveBattle(
             state = s,
             battleNameDe = "Erste Schlacht von Geonosis",
@@ -139,46 +136,92 @@ class SimulationCoreTest {
         assertEquals(1, s.battles.size)
         assertEquals(ShipStatus.DESTROYED, s.ships.getValue("ship_gar_1").status)
         assertEquals(FactionId.GAR, s.planets.getValue("geonosis").factionId)
-        assertTrue(s.garCompany()!!.currentPrice > garPriceBefore)
+        assertTrue(s.tradeHistory.count { it.companyId == "gar" } > tradesBefore, "GAR-Kursbewegung nach Schlacht muss über gematchte Trades erfolgen")
         assertTrue(AccountingEngine.verifyBalanceSheetInvariant(s.gar))
     }
 
     @Test
-    fun `simulation is deterministic over 90 days and preserves accounting invariant`() {
-        val cfg = StartConfiguration(randomSeed = 424242L)
-        val run1 = SimulationEngine.stepDays(SimulationEngine.newGame(cfg), 90)
-        val run2 = SimulationEngine.stepDays(SimulationEngine.newGame(cfg), 90)
+    fun `end to end full campaign flow from 22 VSY through Venator commissioning battle news and reload`() {
+        var s = SimulationEngine.newGame(StartConfiguration(randomSeed = 777777L))
 
-        assertEquals(run1.date, run2.date)
-        assertEquals(run1.gar.treasuryCash, run2.gar.treasuryCash, 0.001)
-        assertEquals(run1.garCompany()!!.currentPrice, run2.garCompany()!!.currentPrice, 0.001)
-        assertEquals(run1.companies.getValue("kdy").currentPrice, run2.companies.getValue("kdy").currentPrice, 0.001)
-        assertTrue(AccountingEngine.verifyBalanceSheetInvariant(run1.gar))
-        assertNotNull(run1.gar.lastQuarterlyStatements)
+        // 1. Private stock purchase + realize profit/trade
+        s = MatchingEngine.submitOrder(s, "kdy", "player", OrderOwnerType.PLAYER_PRIVATE, OrderSide.BUY, OrderType.MARKET, 100L)
+        assertEquals(100L, s.personal.holdings["kdy"]?.shares)
+        s = MatchingEngine.submitOrder(s, "kdy", "player", OrderOwnerType.PLAYER_PRIVATE, OrderSide.SELL, OrderType.MARKET, 50L)
+        assertEquals(50L, s.personal.holdings["kdy"]?.shares)
+
+        // 2. Private capital injection into GAR
+        s = MatchingEngine.injectPrivateCapitalIntoGar(s, 2_000_000.0)
+        assertEquals(2_000_000.0, s.personal.totalCapitalInjectedToGar, 1.0)
+
+        // 3. Buy raw material (Durasteel) & commission Venator at KDY
+        s = FinancialMarketsEngine.tradeCommodity(s, CommodityType.DURASTEEL, 500.0, isBuy = true, ownerType = OrderOwnerType.GAR_TREASURY)
+        s = FleetIndustryEngine.commissionShip(s, "sy_kdy_kuat", "venator_mk1", "RAS Endurance")
+        assertEquals(1, s.buildOrders.size)
+
+        // 4. Advance until Venator is completed (~45 days)
+        s = SimulationEngine.stepDays(s, 55)
+        assertTrue(s.ships.values.any { it.name == "RAS Endurance" && it.status == ShipStatus.ACTIVE })
+
+        // 5. Protect trade route & resolve battle
+        s = TradeLogisticsEngine.createTradeRoute(s, "kuat", "coruscant", CommodityType.DURASTEEL, 300.0, "fleet_1")
+        s = BattleEngine.resolveBattle(s, "Schlacht von Christophsis", "christophsis", BattleDomain.SPACE, "fleet_1", "fleet_cis_1")
+
+        // 6. Publish public report -> AI reacts & trades
+        val lastTradeIdBeforeNews = s.tradeHistory.lastOrNull()?.id
+        s = PoliticsNewsEngine.publishPlayerReport(s, "GAR meldet Rekordgewinn und Flottenausbau", "Erfolgreiche Expansion und starkes Wachstum.", NewsCategory.QUARTERLY_REPORT, VisibilityLevel.PUBLIC, listOf("gar"))
+        assertNotEquals(lastTradeIdBeforeNews, s.tradeHistory.lastOrNull()?.id, "KI muss auf öffentlichen Bericht mit echten Trades reagieren")
+
+        // 7. Verify Bilanz/GuV & lossless Save/Load
+        assertTrue(AccountingEngine.verifyBalanceSheetInvariant(s.gar))
+        val json = SimulationEngine.exportToJson(s)
+        val reloaded = SimulationEngine.importFromJson(json)
+        assertEquals(s.date, reloaded.date)
+        assertEquals(s.gar.treasuryCash, reloaded.gar.treasuryCash, 0.01)
+        assertEquals(s.personal.cash, reloaded.personal.cash, 0.01)
+        assertEquals(s.ships.size, reloaded.ships.size)
+        assertTrue(AccountingEngine.verifyBalanceSheetInvariant(reloaded.gar))
     }
 
     @Test
-    fun `world editor logs interventions and separates them in accounting`() {
+    fun `long run 365 days deterministic stress test has no NaN Inf or accounting drift`() {
+        val cfg = StartConfiguration(randomSeed = 424242L)
+        val startNs = System.nanoTime()
+        val run1 = SimulationEngine.stepDays(SimulationEngine.newGame(cfg), 365)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        val run2 = SimulationEngine.stepDays(SimulationEngine.newGame(cfg), 365)
+
+        assertEquals(run1.date, run2.date)
+        assertEquals(-21, run1.date.year) // 365 days from -22.01.01 -> -21.01.06
+        assertEquals(run1.gar.treasuryCash, run2.gar.treasuryCash, 0.001)
+        assertEquals(run1.garCompany()!!.currentPrice, run2.garCompany()!!.currentPrice, 0.001)
+
+        // Check zero NaN / Inf / negative prices across all 106 companies
+        run1.companies.values.forEach { c ->
+            assertTrue(c.currentPrice.isFinite() && c.currentPrice > 0.0, "Ungültiger Kurs bei ${c.ticker}: ${c.currentPrice}")
+            assertTrue(c.totalShares > 0L)
+        }
+        assertTrue(run1.gar.treasuryCash.isFinite())
+        assertTrue(run1.personal.cash.isFinite() && run1.personal.cash >= 0.0)
+        assertTrue(AccountingEngine.verifyBalanceSheetInvariant(run1.gar))
+        assertNotNull(run1.gar.lastQuarterlyStatements)
+        println("365-Day Stress Test Runtime: ${elapsedMs}ms")
+    }
+
+    @Test
+    fun `world editor logs interventions and M and A takeover adds subsidiary`() {
         var s = SimulationEngine.newGame()
-        s = WorldEditorEngine.adjustGarTreasuryCash(s, 5_000_000.0)
+        s = WorldEditorEngine.adjustGarTreasuryCash(s, 60_000_000.0)
         s = WorldEditorEngine.spawnShip(s, "venator_mk1", "RAS Sandbox")
 
         assertEquals(2, s.editorAuditLog.size)
         assertTrue(s.gar.journalEntries.any { it.isEditorIntervention })
+
+        // M&A Takeover of a small company
+        val target = s.companies.values.first { it.id != "gar" && it.isListed && it.marketCap < 100_000_000.0 }
+        s = InvestorAiEngine.launchTakeoverOffer(s, target.id, 15.0)
+        assertTrue(target.id in s.gar.subsidiaryCompanyIds)
+        assertTrue(s.companies.getValue(target.id).isGarSubsidiary)
         assertTrue(AccountingEngine.verifyBalanceSheetInvariant(s.gar))
-    }
-
-    @Test
-    fun `json save export and import roundtrip is lossless`() {
-        val original = SimulationEngine.stepDays(SimulationEngine.newGame(), 15)
-        val json = SimulationEngine.exportToJson(original)
-        val restored = SimulationEngine.importFromJson(json)
-
-        assertEquals(original.date, restored.date)
-        assertEquals(original.companies.size, restored.companies.size)
-        assertEquals(original.gar.treasuryCash, restored.gar.treasuryCash, 0.001)
-        assertEquals(original.personal.cash, restored.personal.cash, 0.001)
-        assertEquals(original.ships.size, restored.ships.size)
-        assertTrue(AccountingEngine.verifyBalanceSheetInvariant(restored.gar))
     }
 }

@@ -15,6 +15,7 @@ object AccountingEngine {
     const val ACC_INVENTORY = "1300"        // Rohstoff- & Warenlager (Aktiva)
     const val ACC_INVESTMENTS = "1400"      // Finanzanlagen & Beteiligungen (Aktiva)
     const val ACC_FLEET_FIXED = "1500"      // Flotte, Werften & Anlagevermögen (Aktiva)
+    const val ACC_WIP_SHIPBUILDING = "1550" // Unfertige Anlagen / Werftanzahlungen (Aktiva)
     const val ACC_ACCUM_DEPR = "1590"       // Kumulierte Abschreibungen (Contra-Asset / Passiva-Logik)
 
     const val ACC_PAYABLES = "2000"         // Verbindlichkeiten aus L+L (Passiva)
@@ -42,6 +43,7 @@ object AccountingEngine {
         LedgerAccount(ACC_INVENTORY, "Rohstoff- & Warenvorräte", AccountType.ASSET),
         LedgerAccount(ACC_INVESTMENTS, "Wertpapiere & Tochterbeteiligungen", AccountType.ASSET),
         LedgerAccount(ACC_FLEET_FIXED, "Flotte, Werften & Immobilien", AccountType.ASSET),
+        LedgerAccount(ACC_WIP_SHIPBUILDING, "Unfertige Anlagen & Werftanzahlungen", AccountType.ASSET),
         LedgerAccount(ACC_ACCUM_DEPR, "Kumulierte Abschreibungen", AccountType.LIABILITY),
         LedgerAccount(ACC_PAYABLES, "Verbindlichkeiten", AccountType.LIABILITY),
         LedgerAccount(ACC_LOANS, "Kredite & Kriegsanleihen", AccountType.LIABILITY),
@@ -105,6 +107,7 @@ object AccountingEngine {
 
         for (line in entry.lines) {
             val acc = accounts[line.accountCode]
+                ?: defaultChartOfAccounts()[line.accountCode]
                 ?: throw IllegalArgumentException("Unbekanntes Sachkonto: ${line.accountCode}")
             val delta = when (acc.type) {
                 AccountType.ASSET, AccountType.EXPENSE -> line.debit - line.credit
@@ -174,7 +177,7 @@ object AccountingEngine {
         val ar = bal(ACC_RECEIVABLES)
         val inv = bal(ACC_INVENTORY)
         val finInv = bal(ACC_INVESTMENTS)
-        val fixed = bal(ACC_FLEET_FIXED)
+        val fixed = bal(ACC_FLEET_FIXED) + bal(ACC_WIP_SHIPBUILDING)
         val accumDepr = bal(ACC_ACCUM_DEPR)
         val totalAssets = cash + ar + inv + finInv + (fixed - accumDepr)
 

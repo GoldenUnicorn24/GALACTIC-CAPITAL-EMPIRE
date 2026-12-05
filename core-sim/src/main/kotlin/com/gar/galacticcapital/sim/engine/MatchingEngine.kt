@@ -84,6 +84,34 @@ object MatchingEngine {
         return state.copy(openOrders = updated)
     }
 
+    fun reservedCashFor(state: SimulationState, ownerId: String, ownerType: OrderOwnerType): Double {
+        return state.openOrders
+            .filter {
+                it.ownerId == ownerId && it.ownerType == ownerType &&
+                    (it.status == OrderStatus.OPEN || it.status == OrderStatus.PARTIAL) &&
+                    it.remainingQuantity > 0L
+            }
+            .sumOf { ord ->
+                val refPrice = ord.limitPrice ?: state.companies[ord.companyId]?.currentPrice ?: 0.0
+                val notional = ord.remainingQuantity * refPrice
+                when {
+                    ord.side == OrderSide.BUY -> (notional / ord.leverage.coerceAtLeast(1.0)) * (1.0 + COMMISSION_RATE)
+                    ord.isShortSell -> notional * 0.50
+                    else -> 0.0
+                }
+            }
+    }
+
+    fun reservedSharesFor(state: SimulationState, ownerId: String, ownerType: OrderOwnerType, companyId: String): Long {
+        return state.openOrders
+            .filter {
+                it.ownerId == ownerId && it.ownerType == ownerType && it.companyId == companyId &&
+                    it.side == OrderSide.SELL && !it.isShortSell &&
+                    (it.status == OrderStatus.OPEN || it.status == OrderStatus.PARTIAL)
+            }
+            .sumOf { it.remainingQuantity }
+    }
+
     private fun canSubmitOrder(
         state: SimulationState,
         company: Company,
@@ -93,33 +121,36 @@ object MatchingEngine {
         quantity: Long,
         estPrice: Double,
         isShortSell: Boolean,
-        leverage: Double
+        leverage: Double,
+        includeReservations: Boolean = true
     ): Boolean {
         val notional = quantity * estPrice
         val requiredCash = (notional / leverage) * (1.0 + COMMISSION_RATE)
+        val resCash = if (includeReservations) reservedCashFor(state, ownerId, ownerType) else 0.0
+        val resShares = if (includeReservations) reservedSharesFor(state, ownerId, ownerType, company.id) else 0L
         return when (ownerType) {
             OrderOwnerType.PLAYER_PRIVATE -> {
                 if (side == OrderSide.BUY) {
-                    state.personal.cash >= requiredCash
+                    (state.personal.cash - resCash) >= requiredCash
                 } else if (isShortSell) {
-                    state.personal.cash >= notional * 0.50 // 50% short collateral
+                    (state.personal.cash - resCash) >= notional * 0.50
                 } else {
-                    (state.personal.holdings[company.id]?.shares ?: 0L) >= quantity
+                    ((state.personal.holdings[company.id]?.shares ?: 0L) - resShares) >= quantity
                 }
             }
             OrderOwnerType.GAR_TREASURY -> {
                 if (side == OrderSide.BUY) {
-                    state.gar.treasuryCash >= requiredCash
+                    (state.gar.treasuryCash - resCash) >= requiredCash
                 } else if (isShortSell) {
-                    state.gar.treasuryCash >= notional * 0.50
+                    (state.gar.treasuryCash - resCash) >= notional * 0.50
                 } else {
-                    (state.gar.treasuryHoldings[company.id]?.shares ?: 0L) >= quantity
+                    ((state.gar.treasuryHoldings[company.id]?.shares ?: 0L) - resShares) >= quantity
                 }
             }
             OrderOwnerType.AI_INVESTOR -> {
                 val inv = state.aiInvestors[ownerId] ?: return false
-                if (side == OrderSide.BUY) inv.cash >= requiredCash
-                else (inv.holdings[company.id] ?: 0L) >= quantity
+                if (side == OrderSide.BUY) (inv.cash - resCash) >= requiredCash
+                else ((inv.holdings[company.id] ?: 0L) - resShares) >= quantity
             }
             OrderOwnerType.RETAIL_POOL, OrderOwnerType.MARKET_MAKER -> true
         }
@@ -299,7 +330,7 @@ object MatchingEngine {
             val settled = settleTrade(s, company, buy, sell, fillQty, execPrice)
             if (settled == null) {
                 // Cancel the side that could no longer afford/deliver
-                if (!canSubmitOrder(s, company, buy.ownerId, buy.ownerType, OrderSide.BUY, fillQty, execPrice, false, buy.leverage)) {
+                if (!canSubmitOrder(s, company, buy.ownerId, buy.ownerType, OrderSide.BUY, fillQty, execPrice, false, buy.leverage, includeReservations = false)) {
                     ordersById[buy.id] = buy.copy(status = OrderStatus.CANCELLED)
                     bi++
                 } else {
@@ -719,10 +750,10 @@ object MatchingEngine {
         )
         val updatedGar = s.garCompany()!!.copy(
             totalShares = gar.totalShares - sharesToRetire,
-            freeFloatShares = gar.freeFloatShares - sharesToRetire,
-            currentPrice = gar.currentPrice * 1.015
+            freeFloatShares = gar.freeFloatShares - sharesToRetire
         )
-        return s.copy(companies = s.companies + ("gar" to updatedGar))
+        s = s.copy(companies = s.companies + ("gar" to updatedGar))
+        return InvestorAiEngine.reactToCompanyEvent(s, "gar", sentimentDelta = 0.08)
     }
 
     /**

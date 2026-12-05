@@ -137,9 +137,6 @@ object WorldEditorEngine {
             severity = safeSev,
             startedDay = state.date.totalDaysElapsed
         )
-        val updatedCompanies = state.companies.mapValues { (_, c) ->
-            if (c.isListed) c.copy(currentPrice = (c.currentPrice * (1.0 - safeSev * 0.5)).coerceAtLeast(1.0)) else c
-        }
         val article = NewsArticle(
             id = newsId,
             dayIndex = state.date.totalDaysElapsed,
@@ -152,15 +149,18 @@ object WorldEditorEngine {
             affectedCompanyIds = listOf("igbc", "tf", "gar", "kdy"),
             sentimentImpact = -safeSev,
             credibilityScore = 0.98,
-            aiEvaluationDe = "Schwerer Marktschock über alle galaktischen Börsenplätze."
+            aiEvaluationDe = "Schwerer Marktschock – KI-Investoren und Kleinanleger bauen Risiken über das Orderbuch ab."
         )
-        val s = state.copy(
+        var s = state.copy(
             nextIdCounter = c2,
-            companies = updatedCompanies,
             crises = state.crises + crisis,
             news = (listOf(article) + state.news).take(300),
+            retailPool = state.retailPool.copy(aggregateSentiment = (state.retailPool.aggregateSentiment - safeSev * 0.4).coerceIn(0.10, 0.90)),
             republicStability = (state.republicStability - safeSev * 0.3).coerceIn(0.10, 0.99)
         )
+        for (cid in listOf("igbc", "tf", "gar", "kdy", "cec")) {
+            s = InvestorAiEngine.reactToCompanyEvent(s, cid, sentimentDelta = -safeSev)
+        }
         return logEdit(s, "Wirtschaftskrise", "${crisis.titleDe} (Schwere ${(safeSev * 100).toInt()}%)")
     }
 

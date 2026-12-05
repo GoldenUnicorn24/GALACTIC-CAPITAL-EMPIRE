@@ -8,6 +8,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.gar.galacticcapital.data.GameDatabase
 import com.gar.galacticcapital.data.GameRepository
+import com.gar.galacticcapital.data.LlmAdvisorClient
 import com.gar.galacticcapital.data.OfflineSimulationWorker
 import com.gar.galacticcapital.data.SaveSlotEntity
 import com.gar.galacticcapital.sim.engine.*
@@ -18,12 +19,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
+
+data class UiFeedback(
+    val message: String,
+    val isError: Boolean = false
+)
 
 class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = GameRepository(GameDatabase.getInstance(application).saveSlotDao())
+    private val stateMutex = Mutex()
 
     private val _state = MutableStateFlow(SimulationEngine.newGame())
     val state: StateFlow<SimulationState> = _state.asStateFlow()
@@ -34,8 +43,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeSlotId = MutableStateFlow("slot_default")
     val activeSlotId: StateFlow<String> = _activeSlotId.asStateFlow()
 
-    private val _statusBanner = MutableStateFlow<String?>(null)
-    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+    private val _feedback = MutableStateFlow<UiFeedback?>(null)
+    val feedback: StateFlow<UiFeedback?> = _feedback.asStateFlow()
+
+    private val _showOnboarding = MutableStateFlow(true)
+    val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
+
+    private val _llmReply = MutableStateFlow<String?>(null)
+    val llmReply: StateFlow<String?> = _llmReply.asStateFlow()
+
+    private val _llmLoading = MutableStateFlow(false)
+    val llmLoading: StateFlow<Boolean> = _llmLoading.asStateFlow()
 
     val saveSlots: StateFlow<List<SaveSlotEntity>> = repo.observeSaveSlots()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -45,21 +63,26 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = repo.getAllSlots()
-            if (existing.isNotEmpty()) {
-                val latest = existing.first()
-                val loaded = repo.loadState(latest.slotId)
-                if (loaded != null) {
-                    val elapsed = System.currentTimeMillis() - loaded.lastSavedEpochMs
-                    val progressed = if (loaded.allowOfflineProgression && elapsed > 60_000L) {
-                        SimulationEngine.applyOfflineElapsedTime(loaded, elapsed, SimulationSpeed.X1)
-                    } else loaded
-                    _activeSlotId.value = latest.slotId
-                    _state.value = progressed
-                    return@launch
+            stateMutex.withLock {
+                val existing = repo.getAllSlots()
+                if (existing.isNotEmpty()) {
+                    val latest = existing.first()
+                    val loaded = repo.loadState(latest.slotId)
+                    if (loaded != null) {
+                        val elapsed = System.currentTimeMillis() - loaded.lastSavedEpochMs
+                        val progressed = if (loaded.allowOfflineProgression && elapsed > 60_000L) {
+                            SimulationEngine.applyOfflineElapsedTime(loaded, elapsed, SimulationSpeed.X1)
+                        } else loaded
+                        _activeSlotId.value = latest.slotId
+                        _state.value = progressed
+                        if (progressed.date.totalDaysElapsed > 0L) {
+                            _showOnboarding.value = false
+                        }
+                        return@launch
+                    }
                 }
+                repo.saveState(_activeSlotId.value, _state.value)
             }
-            repo.saveState(_activeSlotId.value, _state.value)
         }
         startSimulationLoop()
     }
@@ -70,21 +93,29 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             while (isActive) {
                 val curSpeed = _speed.value
                 if (curSpeed == SimulationSpeed.PAUSED) {
-                    delay(200L)
+                    delay(180L)
                     continue
                 }
-                val delayMs = (1000.0 / curSpeed.daysPerSecond).toLong().coerceAtLeast(25L)
+                val delayMs = (1000.0 / curSpeed.daysPerSecond).toLong().coerceAtLeast(30L)
                 delay(delayMs)
-                _state.update { SimulationEngine.stepDay(it) }
+                stateMutex.withLock {
+                    _state.value = SimulationEngine.stepDay(_state.value)
+                }
                 ticksSinceAutoSave++
                 if (ticksSinceAutoSave >= 10) {
                     ticksSinceAutoSave = 0
+                    val snapshot = _state.value
+                    val slotId = _activeSlotId.value
                     withContext(Dispatchers.IO) {
-                        repo.saveState(_activeSlotId.value, _state.value)
+                        repo.saveState(slotId, snapshot)
                     }
                 }
             }
         }
+    }
+
+    fun dismissOnboarding() {
+        _showOnboarding.value = false
     }
 
     fun setSpeed(newSpeed: SimulationSpeed) {
@@ -93,37 +124,54 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stepOneDay() {
         viewModelScope.launch(Dispatchers.Default) {
-            _state.update { SimulationEngine.stepDay(it) }
+            stateMutex.withLock {
+                _state.value = SimulationEngine.stepDay(_state.value)
+            }
         }
     }
 
     fun stepDays(days: Int) {
         viewModelScope.launch(Dispatchers.Default) {
-            _state.update { SimulationEngine.stepDays(it, days) }
+            stateMutex.withLock {
+                _state.value = SimulationEngine.stepDays(_state.value, days)
+            }
             saveCurrentSlot()
         }
     }
 
-    fun clearBanner() {
-        _statusBanner.value = null
+    fun clearFeedback() {
+        _feedback.value = null
     }
 
-    private fun notify(msg: String) {
-        _statusBanner.value = msg
+    private fun notify(msg: String, isError: Boolean = false) {
+        _feedback.value = UiFeedback(msg, isError)
     }
 
-    fun updateState(message: String? = null, transform: (SimulationState) -> SimulationState) {
+    private fun updateAtomic(
+        successMsg: String? = null,
+        unchangedErrorMsg: String? = null,
+        transform: (SimulationState) -> SimulationState
+    ) {
         viewModelScope.launch(Dispatchers.Default) {
-            _state.update(transform)
-            if (message != null) notify(message)
+            stateMutex.withLock {
+                val before = _state.value
+                val after = transform(before)
+                _state.value = after
+                if (after === before && unchangedErrorMsg != null) {
+                    notify(unchangedErrorMsg, isError = true)
+                } else if (successMsg != null) {
+                    notify(successMsg, isError = false)
+                }
+            }
         }
     }
 
     // === SAVE / LOAD / IMPORT / EXPORT ===
     fun saveCurrentSlot() {
         viewModelScope.launch(Dispatchers.IO) {
-            repo.saveState(_activeSlotId.value, _state.value)
-            notify("Spielstand gespeichert: ${_state.value.saveSlotName} (${_state.value.date.formatGerman()})")
+            val snapshot = stateMutex.withLock { _state.value }
+            repo.saveState(_activeSlotId.value, snapshot)
+            notify("Gespeichert: ${snapshot.saveSlotName} (${snapshot.date.formatGerman()})")
         }
     }
 
@@ -132,8 +180,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             _speed.value = SimulationSpeed.PAUSED
             val newId = "slot_${System.currentTimeMillis()}"
             val fresh = SimulationEngine.newGame(config, slotName.ifBlank { "Kampagne 22 VSY" })
-            _activeSlotId.value = newId
-            _state.value = fresh
+            stateMutex.withLock {
+                _activeSlotId.value = newId
+                _state.value = fresh
+            }
             repo.saveState(newId, fresh)
             configureOfflineWorker(config.allowOfflineProgression)
             notify("Neue Kampagne gestartet: ${fresh.saveSlotName}")
@@ -145,9 +195,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             _speed.value = SimulationSpeed.PAUSED
             val loaded = repo.loadState(slotId)
             if (loaded != null) {
-                _activeSlotId.value = slotId
-                _state.value = loaded
+                stateMutex.withLock {
+                    _activeSlotId.value = slotId
+                    _state.value = loaded
+                }
                 notify("Spielstand geladen: ${loaded.saveSlotName}")
+            } else {
+                notify("Spielstand konnte nicht geladen werden.", isError = true)
             }
         }
     }
@@ -166,22 +220,29 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val restored = SimulationEngine.importFromJson(rawJson).copy(saveSlotName = slotName)
                 val newId = "slot_imp_${System.currentTimeMillis()}"
-                _activeSlotId.value = newId
-                _state.value = restored
+                stateMutex.withLock {
+                    _activeSlotId.value = newId
+                    _state.value = restored
+                }
                 repo.saveState(newId, restored)
-                notify("Spielstand erfolgreich importiert (${restored.date.formatGerman()}).")
+                notify("Spielstand importiert (${restored.date.formatGerman()}).")
             }.onFailure {
-                notify("Import fehlgeschlagen: Ungültiges JSON-Format.")
+                notify("Import fehlgeschlagen: Ungültiges JSON-Format.", isError = true)
             }
         }
     }
 
     fun toggleOfflineProgression() {
-        val next = !_state.value.allowOfflineProgression
-        _state.update { it.copy(allowOfflineProgression = next) }
-        configureOfflineWorker(next)
-        saveCurrentSlot()
-        notify(if (next) "Offline-Fortschritt bei geschlossener App aktiviert." else "Offline-Fortschritt deaktiviert.")
+        viewModelScope.launch(Dispatchers.Default) {
+            val next = stateMutex.withLock {
+                val enabled = !_state.value.allowOfflineProgression
+                _state.value = _state.value.copy(allowOfflineProgression = enabled)
+                enabled
+            }
+            configureOfflineWorker(next)
+            saveCurrentSlot()
+            notify(if (next) "Offline-Fortschritt aktiviert." else "Offline-Fortschritt deaktiviert.")
+        }
     }
 
     private fun configureOfflineWorker(enabled: Boolean) {
@@ -191,6 +252,34 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             wm.enqueueUniquePeriodicWork("gar_offline_sim", ExistingPeriodicWorkPolicy.UPDATE, req)
         } else {
             wm.cancelUniqueWork("gar_offline_sim")
+        }
+    }
+
+    // === LLM CONFIG & QUERY ===
+    fun updateLlmConfig(enabled: Boolean, baseUrl: String, modelName: String, apiKey: String) =
+        updateAtomic("LLM-Einstellungen gespeichert.") {
+            it.copy(llmConfig = LlmEndpointConfig(enabled, baseUrl, modelName, apiKey))
+        }
+
+    fun askLlmAdvisor(role: StaffRole, question: String) {
+        if (question.isBlank()) return
+        viewModelScope.launch {
+            _llmLoading.value = true
+            val snapshot = _state.value
+            val prompt = CommandStaffEngine.buildLlmPromptForAdvisor(snapshot, role, question)
+            val result = if (snapshot.llmConfig.enabled) {
+                LlmAdvisorClient.queryAdvisor(snapshot.llmConfig, prompt, question)
+            } else {
+                val offlineAdvisor = snapshot.staff.find { it.role == role }
+                LlmAdvisorClient.LlmResult.Success(
+                    "[Offline-KI • ${role.titleDe}]\n${offlineAdvisor?.lastBriefingDe ?: "Lage stabil."}\n\nHinweis: Für freie KI-Gespräche kann unter Mehr → Einstellungen ein lokaler oder OpenAI-kompatibler Endpunkt aktiviert werden."
+                )
+            }
+            _llmReply.value = when (result) {
+                is LlmAdvisorClient.LlmResult.Success -> result.replyText
+                is LlmAdvisorClient.LlmResult.Error -> result.messageDe
+            }
+            _llmLoading.value = false
         }
     }
 
@@ -206,127 +295,134 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         trailingPercent: Double? = null,
         isShortSell: Boolean = false,
         leverage: Double = 1.0
-    ) = updateState("Order übermittelt: ${side.labelDe} $quantity× (${type.labelDe})") {
+    ) = updateAtomic(
+        successMsg = "Order ausgeführt/platziert: ${side.labelDe} $quantity× (${type.labelDe})",
+        unchangedErrorMsg = "Order abgelehnt: Unzureichende Mittel, freie Aktien oder ungültige Menge."
+    ) {
         MatchingEngine.submitOrder(
             it, companyId, "player", ownerType, side, type, quantity,
             limitPrice, triggerPrice, trailingPercent, isShortSell, leverage
         )
     }
 
-    fun cancelOrder(orderId: String) = updateState("Order storniert.") {
-        MatchingEngine.cancelOrder(it, orderId)
-    }
+    fun cancelOrder(orderId: String) = updateAtomic("Order storniert.") { MatchingEngine.cancelOrder(it, orderId) }
 
-    fun toggleWatchlist(companyId: String) = updateState { s ->
+    fun toggleWatchlist(companyId: String) = updateAtomic { s ->
         val cur = s.personal.watchlistCompanyIds
         val next = if (companyId in cur) cur - companyId else cur + companyId
         s.copy(personal = s.personal.copy(watchlistCompanyIds = next))
     }
 
     fun executeOtcBlock(companyId: String, ownerType: OrderOwnerType, side: OrderSide, qty: Long) =
-        updateState("OTC-Großtransaktion ausgeführt ($qty Stück)") {
+        updateAtomic("OTC-Blocktrade ausgeführt ($qty Stk.).", "OTC-Blocktrade fehlgeschlagen (Mittel/Bestand prüfen).") {
             MatchingEngine.executeOtcBlockTrade(it, companyId, ownerType, side, qty)
         }
 
     fun addAutoStrategy(companyId: String, type: AutoStrategyType, budget: Double, intervalDays: Int) =
-        updateState("Handelsstrategie aktiviert: ${type.labelDe}") { s ->
+        updateAtomic("Handelsstrategie aktiviert: ${type.labelDe}") { s ->
             val (id, nextC) = s.nextId("strat")
             val strat = AutoTradingStrategy(id, companyId, OrderOwnerType.PLAYER_PRIVATE, type, budget, intervalDays)
             s.copy(nextIdCounter = nextC, autoStrategies = s.autoStrategies + strat)
         }
 
-    fun injectCapitalToGar(amount: Double) = updateState("Kapitaleinlage an GAR verbucht.") {
-        MatchingEngine.injectPrivateCapitalIntoGar(it, amount)
-    }
+    fun injectCapitalToGar(amount: Double) =
+        updateAtomic("Kapitaleinlage an GAR verbucht.", "Nicht genügend privates Bargeld.") {
+            MatchingEngine.injectPrivateCapitalIntoGar(it, amount)
+        }
 
-    fun payGarDividend(perShare: Double) = updateState("GAR-Dividende ausgeschüttet.") {
-        MatchingEngine.executeGarDividend(it, perShare)
-    }
+    fun payGarDividend(perShare: Double) =
+        updateAtomic("GAR-Dividende ausgeschüttet.", "GAR-Kasse für Dividende nicht ausreichend.") {
+            MatchingEngine.executeGarDividend(it, perShare)
+        }
 
-    fun splitGarStock(ratio: Int) = updateState("GAR-Aktiensplit $ratio:1 durchgeführt.") {
-        MatchingEngine.executeGarStockSplit(it, ratio)
-    }
-
-    fun raiseGarCapital(newShares: Long, issuePrice: Double) = updateState("GAR-Kapitalerhöhung durchgeführt.") {
-        MatchingEngine.executeGarCapitalIncrease(it, newShares, issuePrice)
-    }
-
-    fun buybackGarShares(shares: Long) = updateState("GAR-Aktienrückkauf durchgeführt.") {
-        MatchingEngine.executeGarShareBuyback(it, shares)
-    }
+    fun splitGarStock(ratio: Int) = updateAtomic("GAR-Aktiensplit $ratio:1 durchgeführt.") { MatchingEngine.executeGarStockSplit(it, ratio) }
+    fun raiseGarCapital(newShares: Long, issuePrice: Double) = updateAtomic("GAR-Kapitalerhöhung durchgeführt.") { MatchingEngine.executeGarCapitalIncrease(it, newShares, issuePrice) }
+    fun buybackGarShares(shares: Long) = updateAtomic("GAR-Aktienrückkauf durchgeführt.", "Rückkauf nicht möglich (Kasse/Free Float prüfen).") { MatchingEngine.executeGarShareBuyback(it, shares) }
 
     fun foundCompany(name: String, ticker: String, sector: SectorType, exchangeId: ExchangeId, capital: Double, isGarSub: Boolean, colorHex: Long) =
-        updateState("Unternehmen gegründet: $name ($ticker)") {
+        updateAtomic("Unternehmen gegründet: $name ($ticker)", "Gründung fehlgeschlagen (Kapital/Name prüfen).") {
             PoliticsNewsEngine.foundNewCompany(it, name, ticker, sector, exchangeId, capital, isGarSub, colorHex)
         }
 
+    fun launchTakeoverOffer(targetCompanyId: String, premiumPercent: Double = 15.0) =
+        updateAtomic("Übernahmeangebot erfolgreich angenommen!", "Übernahme nicht möglich (GAR-Kasse oder Zielstatus prüfen).") {
+            InvestorAiEngine.launchTakeoverOffer(it, targetCompanyId, premiumPercent)
+        }
+
     // === ADDITIONAL FINANCIAL MARKETS ===
-    fun buyBond(bondId: String, qty: Long) = updateState("Anleihe erworben.") { FinancialMarketsEngine.buyBond(it, bondId, qty) }
-    fun sellBond(bondId: String, qty: Long) = updateState("Anleihe verkauft.") { FinancialMarketsEngine.sellBond(it, bondId, qty) }
+    fun buyBond(bondId: String, qty: Long) = updateAtomic("Anleihe erworben.", "Privatkapital nicht ausreichend.") { FinancialMarketsEngine.buyBond(it, bondId, qty) }
+    fun sellBond(bondId: String, qty: Long) = updateAtomic("Anleihe verkauft.", "Kein ausreichender Bestand.") { FinancialMarketsEngine.sellBond(it, bondId, qty) }
     fun tradeCommodity(type: CommodityType, units: Double, isBuy: Boolean, owner: OrderOwnerType) =
-        updateState("${type.labelDe} ${if (isBuy) "gekauft" else "verkauft"}.") {
+        updateAtomic("${type.labelDe} ${if (isBuy) "gekauft" else "verkauft"}.", "Handel nicht möglich (Mittel/Lager prüfen).") {
             FinancialMarketsEngine.tradeCommodity(it, type, units, isBuy, owner)
         }
     fun buyOption(companyId: String, kind: OptionKind, strike: Double, days: Long, contracts: Long) =
-        updateState("Option erworben (${kind.labelDe}).") { FinancialMarketsEngine.buyOption(it, companyId, kind, strike, days, contracts) }
-    fun exerciseOption(optId: String) = updateState("Option ausgeübt.") { FinancialMarketsEngine.exerciseOption(it, optId) }
+        updateAtomic("Option erworben.", "Privatkapital nicht ausreichend.") { FinancialMarketsEngine.buyOption(it, companyId, kind, strike, days, contracts) }
+    fun exerciseOption(optId: String) = updateAtomic("Option ausgeübt.") { FinancialMarketsEngine.exerciseOption(it, optId) }
     fun openFuture(commodity: CommodityType, side: OrderSide, units: Double, days: Long) =
-        updateState("Future eröffnet.") { FinancialMarketsEngine.openFuture(it, commodity, side, units, days) }
-    fun closeFuture(futId: String) = updateState("Future geschlossen.") { FinancialMarketsEngine.closeFuture(it, futId) }
-    fun tradeEtf(etfId: String, units: Long, isBuy: Boolean) = updateState("ETF gehandelt.") { FinancialMarketsEngine.tradeEtf(it, etfId, units, isBuy) }
-    fun tradeFx(code: String, amount: Double, isBuy: Boolean) = updateState("Währung gehandelt ($code).") { FinancialMarketsEngine.tradeCurrency(it, code, amount, isBuy) }
-    fun buyRealEstate(id: String, owner: OrderOwnerType) = updateState("Immobilie/Station erworben.") { FinancialMarketsEngine.buyRealEstate(it, id, owner) }
+        updateAtomic("Future eröffnet.", "Margin nicht ausreichend.") { FinancialMarketsEngine.openFuture(it, commodity, side, units, days) }
+    fun closeFuture(futId: String) = updateAtomic("Future geschlossen.") { FinancialMarketsEngine.closeFuture(it, futId) }
+    fun tradeEtf(etfId: String, units: Long, isBuy: Boolean) = updateAtomic("ETF gehandelt.", "Mittel/Bestand nicht ausreichend.") { FinancialMarketsEngine.tradeEtf(it, etfId, units, isBuy) }
+    fun tradeFx(code: String, amount: Double, isBuy: Boolean) = updateAtomic("Währung gehandelt ($code).", "Mittel/Bestand nicht ausreichend.") { FinancialMarketsEngine.tradeCurrency(it, code, amount, isBuy) }
+    fun buyRealEstate(id: String, owner: OrderOwnerType) = updateAtomic("Immobilie/Station erworben.", "Mittel nicht ausreichend.") { FinancialMarketsEngine.buyRealEstate(it, id, owner) }
     fun investPe(name: String, sector: SectorType, planetId: String, capital: Double) =
-        updateState("Private-Equity-Beteiligung abgeschlossen.") { FinancialMarketsEngine.investPrivateEquity(it, name, sector, planetId, capital) }
-    fun foundBank(name: String, capital: Double, owner: OrderOwnerType) = updateState("Bank gegründet: $name") { FinancialMarketsEngine.foundBank(it, name, capital, owner) }
-    fun foundInsurer(name: String, capital: Double, owner: OrderOwnerType) = updateState("Versicherung gegründet: $name") { FinancialMarketsEngine.foundInsuranceCompany(it, name, capital, owner) }
+        updateAtomic("Private-Equity-Beteiligung abgeschlossen.", "Privatkapital nicht ausreichend.") { FinancialMarketsEngine.investPrivateEquity(it, name, sector, planetId, capital) }
+    fun foundBank(name: String, capital: Double, owner: OrderOwnerType) = updateAtomic("Bank gegründet: $name", "Kapital nicht ausreichend (min. 2 Mio.).") { FinancialMarketsEngine.foundBank(it, name, capital, owner) }
+    fun foundInsurer(name: String, capital: Double, owner: OrderOwnerType) = updateAtomic("Versicherung gegründet: $name", "Kapital nicht ausreichend (min. 1,5 Mio.).") { FinancialMarketsEngine.foundInsuranceCompany(it, name, capital, owner) }
     fun takeLoan(lender: String, principal: Double, termDays: Int, owner: OrderOwnerType, collateral: String) =
-        updateState("Kredit aufgenommen.") { FinancialMarketsEngine.takeLoan(it, lender, principal, termDays, owner, collateral) }
-    fun insureShip(shipId: String) = updateState("Schiffsversicherung abgeschlossen.") { FinancialMarketsEngine.insureShip(it, shipId) }
+        updateAtomic("Kredit aufgenommen.") { FinancialMarketsEngine.takeLoan(it, lender, principal, termDays, owner, collateral) }
+    fun insureShip(shipId: String) = updateAtomic("Schiffsversicherung abgeschlossen.", "Schiff ist bereits versichert.") { FinancialMarketsEngine.insureShip(it, shipId) }
 
     // === FLEET, SHIPYARDS & BATTLES ===
     fun commissionShip(yardId: String, classId: String, name: String) =
-        updateState("Schiffbauauftrag vergeben: $name") { FleetIndustryEngine.commissionShip(it, yardId, classId, name) }
-    fun buildShipyard(planetId: String, name: String) = updateState("Neue GAR-Werft errichtet.") { FleetIndustryEngine.buildNewGarShipyard(it, planetId, name) }
-    fun expandShipyard(yardId: String) = updateState("Werft erweitert.") { FleetIndustryEngine.expandShipyard(it, yardId) }
-    fun acquireShipyard(yardId: String) = updateState("Werft übernommen.") { FleetIndustryEngine.acquireShipyard(it, yardId) }
-    fun repairShip(shipId: String) = updateState("Schiff repariert.") { FleetIndustryEngine.repairShip(it, shipId) }
-    fun modernizeShip(shipId: String) = updateState("Schiff modernisiert.") { FleetIndustryEngine.modernizeShip(it, shipId) }
-    fun toggleLeaseShip(shipId: String) = updateState("Leasingstatus aktualisiert.") { FleetIndustryEngine.toggleLeaseShip(it, shipId) }
-    fun toggleMothballShip(shipId: String) = updateState("Flottenstatus aktualisiert.") { FleetIndustryEngine.toggleMothballShip(it, shipId) }
-    fun scrapShip(shipId: String) = updateState("Schiff verschrottet.") { FleetIndustryEngine.scrapShip(it, shipId) }
-    fun buyAuctionShip(aucId: String) = updateState("Schiff auf Auktionsmarkt erworben.") { FleetIndustryEngine.buyAuctionShip(it, aucId) }
+        updateAtomic(
+            "Schiffbauauftrag vergeben: $name",
+            "Bauauftrag abgelehnt: Kasse, freie Werftdocks, Rohstoffe (Eigenbau) oder historisches Baujahr prüfen."
+        ) { FleetIndustryEngine.commissionShip(it, yardId, classId, name) }
+
+    fun cancelBuildOrder(buildOrderId: String) = updateAtomic("Bauauftrag storniert (70% Rückerstattung).") { FleetIndustryEngine.cancelBuildOrder(it, buildOrderId) }
+    fun createFleet(name: String, commander: String, planetId: String) = updateAtomic("Flotte erstellt: $name") { FleetIndustryEngine.createFleet(it, name, commander, planetId) }
+    fun assignShipToFleet(shipId: String, fleetId: String) = updateAtomic("Schiff der Flotte zugewiesen.") { FleetIndustryEngine.assignShipToFleet(it, shipId, fleetId) }
+    fun buildShipyard(planetId: String, name: String) = updateAtomic("Neue GAR-Werft errichtet.", "GAR-Kasse (15 Mio. Cr) nicht ausreichend.") { FleetIndustryEngine.buildNewGarShipyard(it, planetId, name) }
+    fun expandShipyard(yardId: String) = updateAtomic("Werft erweitert.", "GAR-Kasse (6,5 Mio. Cr) nicht ausreichend.") { FleetIndustryEngine.expandShipyard(it, yardId) }
+    fun acquireShipyard(yardId: String) = updateAtomic("Werft übernommen.", "GAR-Kasse nicht ausreichend.") { FleetIndustryEngine.acquireShipyard(it, yardId) }
+    fun repairShip(shipId: String) = updateAtomic("Schiff vollständig repariert.", "Reparatur nicht möglich oder nicht erforderlich.") { FleetIndustryEngine.repairShip(it, shipId) }
+    fun modernizeShip(shipId: String) = updateAtomic("Schiff modernisiert.", "Modernisierung nicht möglich (Kasse/Max-Stufe).") { FleetIndustryEngine.modernizeShip(it, shipId) }
+    fun toggleLeaseShip(shipId: String) = updateAtomic("Leasingstatus aktualisiert.") { FleetIndustryEngine.toggleLeaseShip(it, shipId) }
+    fun toggleMothballShip(shipId: String) = updateAtomic("Flottenstatus aktualisiert.") { FleetIndustryEngine.toggleMothballShip(it, shipId) }
+    fun scrapShip(shipId: String) = updateAtomic("Schiff verschrottet & Erlös verbucht.") { FleetIndustryEngine.scrapShip(it, shipId) }
+    fun buyAuctionShip(aucId: String) = updateAtomic("Schiff auf Schiffsmarkt erworben.", "GAR-Kasse nicht ausreichend.") { FleetIndustryEngine.buyAuctionShip(it, aucId) }
     fun resolveBattle(name: String, planetId: String, domain: BattleDomain, attFleetId: String, defFleetId: String?, manualOutcome: BattleOutcome? = null) =
-        updateState("Schlacht ausgewertet: $name") {
+        updateAtomic("Schlacht ausgewertet: $name") {
             BattleEngine.resolveBattle(it, name, planetId, domain, attFleetId, defFleetId, manualOutcome)
         }
 
     // === TRADE, POLITICS, NEWS, STAFF, INVESTORS & EDITOR ===
     fun createTradeRoute(origin: String, dest: String, commodity: CommodityType, volume: Double, escortFleetId: String?) =
-        updateState("Handelsroute eingerichtet.") { TradeLogisticsEngine.createTradeRoute(it, origin, dest, commodity, volume, escortFleetId) }
-    fun buildWarehouse(planetId: String) = updateState("Lagerhaus errichtet.") { TradeLogisticsEngine.buildWarehouse(it, planetId) }
+        updateAtomic("Handelsroute eingerichtet.") { TradeLogisticsEngine.createTradeRoute(it, origin, dest, commodity, volume, escortFleetId) }
+    fun buildWarehouse(planetId: String) = updateAtomic("Lagerhaus errichtet.", "GAR-Kasse (2,4 Mio. Cr) nicht ausreichend.") { TradeLogisticsEngine.buildWarehouse(it, planetId) }
     fun proposeBill(title: String, desc: String, cat: String, warCredit: Double, taxDelta: Double) =
-        updateState("Gesetzesentwurf im Senat eingereicht.") { PoliticsNewsEngine.proposeSenateBill(it, title, desc, cat, warCredit, taxDelta) }
-    fun lobbySenate(budget: Double) = updateState("Senatskonsultation durchgeführt.") { PoliticsNewsEngine.lobbySenate(it, budget) }
-    fun startResearch(projectId: String) = updateState("Forschungsprojekt gestartet.") { PoliticsNewsEngine.startResearchProject(it, projectId) }
+        updateAtomic("Gesetzesentwurf im Senat eingereicht.") { PoliticsNewsEngine.proposeSenateBill(it, title, desc, cat, warCredit, taxDelta) }
+    fun lobbySenate(budget: Double) = updateAtomic("Senatskonsultation durchgeführt.", "GAR-Kasse nicht ausreichend.") { PoliticsNewsEngine.lobbySenate(it, budget) }
+    fun startResearch(projectId: String) = updateAtomic("Forschungsprojekt gestartet.", "GAR-Kasse nicht ausreichend.") { PoliticsNewsEngine.startResearchProject(it, projectId) }
     fun publishReport(title: String, body: String, category: NewsCategory, visibility: VisibilityLevel, affected: List<String>) =
-        updateState("Bericht veröffentlicht (${category.labelDe}).") {
+        updateAtomic("Bericht veröffentlicht (${category.labelDe}).") {
             PoliticsNewsEngine.publishPlayerReport(it, title, body, category, visibility, affected)
         }
-    fun voteMeeting(meetingId: String, voteFor: Boolean) = updateState("Stimme in Hauptversammlung abgegeben.") {
+    fun voteMeeting(meetingId: String, voteFor: Boolean) = updateAtomic("Stimme in Hauptversammlung abgegeben.") {
         InvestorAiEngine.voteOnShareholderMeeting(it, meetingId, voteFor)
     }
-    fun executeStaffRec(recId: String) = updateState("Stabsempfehlung ausgeführt.") { CommandStaffEngine.executeRecommendation(it, recId) }
-    fun toggleStaffDelegation(role: StaffRole) = updateState("Handlungsvollmacht aktualisiert.") { CommandStaffEngine.toggleAdvisorDelegation(it, role) }
+    fun executeStaffRec(recId: String) = updateAtomic("Stabsempfehlung ausgeführt.") { CommandStaffEngine.executeRecommendation(it, recId) }
+    fun toggleStaffDelegation(role: StaffRole) = updateAtomic("Handlungsvollmacht aktualisiert.") { CommandStaffEngine.toggleAdvisorDelegation(it, role) }
 
     // === WORLD EDITOR / HIGH COMMAND ===
-    fun toggleSandbox() = updateState("Spielmodus umgeschaltet.") { WorldEditorEngine.toggleSandboxMode(it) }
+    fun toggleSandbox() = updateAtomic("Spielmodus umgeschaltet.") { WorldEditorEngine.toggleSandboxMode(it) }
     fun editorSetCompany(companyId: String, price: Double, shares: Long?) =
-        updateState("[EDITOR] Unternehmensdaten angepasst.") { WorldEditorEngine.setCompanyPriceAndShares(it, companyId, price, shares) }
-    fun editorAdjustGarCash(delta: Double) = updateState("[EDITOR] GAR-Liquidität angepasst.") { WorldEditorEngine.adjustGarTreasuryCash(it, delta) }
-    fun editorAdjustPrivateCash(delta: Double) = updateState("[EDITOR] Privates Bargeld angepasst.") { WorldEditorEngine.adjustPrivateCash(it, delta) }
-    fun editorSpawnShip(classId: String, name: String) = updateState("[EDITOR] Schiff in Dienst gestellt.") { WorldEditorEngine.spawnShip(it, classId, name) }
-    fun editorSetPlanetFaction(planetId: String, faction: FactionId) = updateState("[EDITOR] Planetenfraktion geändert.") { WorldEditorEngine.setPlanetFaction(it, planetId, faction) }
-    fun editorTriggerCrisis(title: String, severity: Double) = updateState("[EDITOR] Wirtschaftskrise ausgelöst.") { WorldEditorEngine.triggerEconomicCrisis(it, title, severity) }
-    fun editorAdvanceDays(days: Int) = updateState("[EDITOR] Zeit vorgestellt.") { WorldEditorEngine.advanceTimeByEditor(it, days) }
+        updateAtomic("[EDITOR] Unternehmensdaten angepasst.") { WorldEditorEngine.setCompanyPriceAndShares(it, companyId, price, shares) }
+    fun editorAdjustGarCash(delta: Double) = updateAtomic("[EDITOR] GAR-Liquidität angepasst.") { WorldEditorEngine.adjustGarTreasuryCash(it, delta) }
+    fun editorAdjustPrivateCash(delta: Double) = updateAtomic("[EDITOR] Privates Bargeld angepasst.") { WorldEditorEngine.adjustPrivateCash(it, delta) }
+    fun editorSpawnShip(classId: String, name: String) = updateAtomic("[EDITOR] Schiff in Dienst gestellt.") { WorldEditorEngine.spawnShip(it, classId, name) }
+    fun editorSetPlanetFaction(planetId: String, faction: FactionId) = updateAtomic("[EDITOR] Planetenfraktion geändert.") { WorldEditorEngine.setPlanetFaction(it, planetId, faction) }
+    fun editorTriggerCrisis(title: String, severity: Double) = updateAtomic("[EDITOR] Wirtschaftskrise ausgelöst.") { WorldEditorEngine.triggerEconomicCrisis(it, title, severity) }
+    fun editorAdvanceDays(days: Int) = updateAtomic("[EDITOR] Zeit vorgestellt.") { WorldEditorEngine.advanceTimeByEditor(it, days) }
 }

@@ -218,4 +218,111 @@ object InvestorAiEngine {
         }
         return s
     }
+
+    /**
+     * Immediate event-driven AI investor reaction (e.g. battle outcome, shipyard contract,
+     * public report, or share buyback). Places real orders into MatchingEngine so market
+     * prices emerge strictly from order book matching rather than hardcoded multipliers.
+     */
+    fun reactToCompanyEvent(
+        state: SimulationState,
+        companyId: String,
+        sentimentDelta: Double
+    ): SimulationState {
+        var s = state
+        val comp = s.companies[companyId] ?: return s
+        if (!comp.isListed || comp.isBankrupt || kotlin.math.abs(sentimentDelta) < 0.01) return s
+
+        s = MatchingEngine.ensureMarketMakerDepth(s, companyId)
+        val isPositive = sentimentDelta > 0.0
+        val magnitude = kotlin.math.abs(sentimentDelta).coerceIn(0.02, 0.35)
+        val candidates = s.aiInvestors.values
+            .filter { if (isPositive) it.cash > comp.currentPrice * 300.0 else (it.holdings[companyId] ?: 0L) > 100L }
+            .take(6)
+
+        for (inv in candidates) {
+            if (isPositive) {
+                val qty = (200L + (magnitude * 4_000.0).toLong()).coerceIn(150L, 4_000L)
+                val limit = comp.currentPrice * (1.0 + (magnitude * 0.12).coerceAtMost(0.04))
+                s = MatchingEngine.submitOrder(
+                    s, companyId, inv.id, OrderOwnerType.AI_INVESTOR,
+                    OrderSide.BUY, OrderType.LIMIT, qty, limitPrice = limit
+                )
+            } else {
+                val held = inv.holdings[companyId] ?: 0L
+                val qty = (held * 0.25).toLong().coerceIn(100L, held.coerceAtLeast(100L))
+                val limit = (comp.currentPrice * (1.0 - (magnitude * 0.12).coerceAtMost(0.04))).coerceAtLeast(0.5)
+                s = MatchingEngine.submitOrder(
+                    s, companyId, inv.id, OrderOwnerType.AI_INVESTOR,
+                    OrderSide.SELL, OrderType.LIMIT, qty, limitPrice = limit
+                )
+            }
+        }
+
+        // Retail pool follow-through order
+        val retailQty = (400L + (magnitude * 5_000.0).toLong()).coerceIn(250L, 6_000L)
+        s = MatchingEngine.submitOrder(
+            s, companyId, "retail_pool", OrderOwnerType.RETAIL_POOL,
+            if (isPositive) OrderSide.BUY else OrderSide.SELL,
+            OrderType.MARKET, retailQty
+        )
+        return s
+    }
+
+    /**
+     * M&A Takeover Offer: GAR launches an acquisition offer for 51% of a listed target company.
+     * Fully booked in double-entry accounting and registered in gar.subsidiaryCompanyIds.
+     */
+    fun launchTakeoverOffer(
+        state: SimulationState,
+        targetCompanyId: String,
+        offerPremiumPercent: Double = 15.0
+    ): SimulationState {
+        if (targetCompanyId == "gar") return state
+        val target = state.companies[targetCompanyId] ?: return state
+        if (!target.isListed || target.isBankrupt || target.isGarSubsidiary) return state
+
+        val currentGarShares = state.gar.treasuryHoldings[targetCompanyId]?.shares ?: 0L
+        val neededForControl = ((target.totalShares * 51L) / 100L + 1L - currentGarShares).coerceAtLeast(0L)
+        if (neededForControl <= 0L) return state
+
+        val offerPrice = target.currentPrice * (1.0 + (offerPremiumPercent / 100.0).coerceIn(0.05, 0.50))
+        val totalCost = neededForControl * offerPrice
+        if (state.gar.treasuryCash < totalCost) return state
+
+        var s = AccountingEngine.postSimple(
+            state,
+            debitAccount = AccountingEngine.ACC_INVESTMENTS,
+            creditAccount = AccountingEngine.ACC_CASH,
+            amount = totalCost,
+            descriptionDe = "M&A Übernahmeangebot angenommen: ${target.name} (+$neededForControl Aktien @ ${"%.2f".format(offerPrice)} Cr)",
+            categoryDe = "Investition"
+        )
+        val totalSharesNow = currentGarShares + neededForControl
+        val updatedHolding = StockHolding(targetCompanyId, totalSharesNow, offerPrice)
+        val updatedTarget = target.copy(
+            isGarSubsidiary = true,
+            parentCompanyId = "gar",
+            freeFloatShares = (target.totalShares - totalSharesNow).coerceAtLeast(0L)
+        )
+        val (chrId, nextC) = s.nextId("chr")
+        val chr = ChronicleEvent(
+            id = chrId,
+            dayIndex = s.date.totalDaysElapsed,
+            dateFormatted = s.date.formatGerman(),
+            categoryDe = "M&A",
+            headlineDe = "Übernahme: ${target.name} wird GAR-Tochtergesellschaft",
+            detailDe = "Die GAR übernimmt 51% der Anteile an ${target.name} (${target.ticker}) für ${"%.2f".format(totalCost / 1_000_000.0)} Mio. Credits."
+        )
+        s = s.copy(
+            nextIdCounter = nextC,
+            companies = s.companies + (targetCompanyId to updatedTarget),
+            gar = s.gar.copy(
+                treasuryHoldings = s.gar.treasuryHoldings + (targetCompanyId to updatedHolding),
+                subsidiaryCompanyIds = (s.gar.subsidiaryCompanyIds + targetCompanyId).distinct()
+            ),
+            chronicle = (s.chronicle + chr).takeLast(500)
+        )
+        return reactToCompanyEvent(s, targetCompanyId, sentimentDelta = 0.12)
+    }
 }

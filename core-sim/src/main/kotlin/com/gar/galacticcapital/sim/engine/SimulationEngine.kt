@@ -67,7 +67,7 @@ object SimulationEngine {
 
     fun stepDays(state: SimulationState, days: Int): SimulationState {
         var s = state
-        val safe = days.coerceIn(0, 360)
+        val safe = days.coerceIn(0, 3650)
         repeat(safe) {
             s = stepDay(s)
         }
@@ -85,7 +85,16 @@ object SimulationEngine {
         return stepDays(state, daysToAdvance)
     }
 
+    fun migrateIfNeeded(state: SimulationState): SimulationState {
+        val mergedAccounts = AccountingEngine.defaultChartOfAccounts().toMutableMap()
+        state.gar.ledgerAccounts.forEach { (k, v) -> mergedAccounts[k] = v }
+        return state.copy(
+            schemaVersion = 2,
+            gar = state.gar.copy(ledgerAccounts = mergedAccounts)
+        )
+    }
+
     fun exportToJson(state: SimulationState): String = json.encodeToString(state)
 
-    fun importFromJson(payload: String): SimulationState = json.decodeFromString(payload)
+    fun importFromJson(payload: String): SimulationState = migrateIfNeeded(json.decodeFromString(payload))
 }

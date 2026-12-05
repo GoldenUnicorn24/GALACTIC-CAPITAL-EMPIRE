@@ -56,6 +56,7 @@ object BattleEngine {
         var insurancePayoutTotal = 0.0
 
         // Apply losses/damage to attacker ships
+        var destroyedBookValue = 0.0
         val targetAttLosses = manualAttackerLosses ?: when (outcome) {
             BattleOutcome.ATTACKER_VICTORY -> if (attShips.size > 3 && ratio < 1.5) 1 else 0
             BattleOutcome.DEFENDER_VICTORY -> (attShips.size * 0.35).toInt().coerceAtLeast(if (attShips.isNotEmpty()) 1 else 0)
@@ -63,6 +64,9 @@ object BattleEngine {
         }
         attShips.forEachIndexed { idx, ship ->
             if (idx < targetAttLosses) {
+                if (ship.isPlayerControlled) {
+                    destroyedBookValue += ship.marketValue
+                }
                 updatedShips[ship.id] = ship.copy(
                     hullCondition = 0.0,
                     status = ShipStatus.DESTROYED,
@@ -109,6 +113,18 @@ object BattleEngine {
         }
         s = s.copy(ships = updatedShips)
 
+        // Write off destroyed player ship book value in double-entry accounting
+        if (destroyedBookValue > 0.0) {
+            s = AccountingEngine.postSimple(
+                s,
+                debitAccount = AccountingEngine.ACC_EXP_FLEET,
+                creditAccount = AccountingEngine.ACC_FLEET_FIXED,
+                amount = destroyedBookValue,
+                descriptionDe = "Abschreibung Totalverlust Schiffe in $battleNameDe",
+                categoryDe = "Militär"
+            )
+        }
+
         // Clean destroyed ship IDs from fleets
         s = s.copy(
             fleets = s.fleets.mapValues { (_, fl) ->
@@ -148,17 +164,11 @@ object BattleEngine {
             )
         }
 
-        // Market & Investor sentiment impact!
+        // Market & Investor sentiment impact (strictly via AI investor orders & MatchingEngine!)
         val garWon = (outcome == BattleOutcome.ATTACKER_VICTORY && (attFleet.factionId == FactionId.GAR || attFleet.factionId == FactionId.REPUBLIC)) ||
             (outcome == BattleOutcome.DEFENDER_VICTORY && (defFleet?.factionId == FactionId.GAR || defFleet?.factionId == FactionId.REPUBLIC))
         val sentimentImpact = if (garWon) 0.14 else -0.16
 
-        val garComp = s.companies["gar"]
-        if (garComp != null) {
-            val priceMult = if (garWon) 1.035 else 0.955
-            s = s.copy(companies = s.companies + ("gar" to garComp.copy(currentPrice = (garComp.currentPrice * priceMult).coerceAtLeast(1.0))))
-        }
-        // Defense & shipbuilders react to battle losses (replacement demand!)
         val affectedIds = listOf("gar", "kdy", "rothana", "blastech", "baktoid", "hoersch_kessel")
         s = s.copy(
             aiInvestors = s.aiInvestors.mapValues { (_, inv) ->
@@ -167,6 +177,10 @@ object BattleEngine {
             },
             senateApprovalForGar = (s.senateApprovalForGar + if (garWon) 0.04 else -0.05).coerceIn(0.10, 0.99)
         )
+        s = InvestorAiEngine.reactToCompanyEvent(s, "gar", sentimentDelta = sentimentImpact)
+        if (attLost > 0) {
+            s = InvestorAiEngine.reactToCompanyEvent(s, "kdy", sentimentDelta = 0.06)
+        }
 
         val (batId, c1) = s.nextId("bat")
         val (newsId, c2) = s.copy(nextIdCounter = c1).nextId("news")

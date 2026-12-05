@@ -53,17 +53,17 @@ object FleetIndustryEngine {
             )
         }
 
-        // Book payment in double-entry accounting
+        // Book payment in double-entry accounting as Work-in-Progress (Unfertige Anlagen)
         s = AccountingEngine.postSimple(
             s,
-            debitAccount = AccountingEngine.ACC_FLEET_FIXED,
+            debitAccount = AccountingEngine.ACC_WIP_SHIPBUILDING,
             creditAccount = AccountingEngine.ACC_CASH,
             amount = contractPrice,
-            descriptionDe = "Schiffbauauftrag: ${customName.ifBlank { spec.name }} bei ${yard.name}",
+            descriptionDe = "Werftanzahlung (Unfertige Anlage): ${customName.ifBlank { spec.name }} bei ${yard.name}",
             categoryDe = "Schiffbau"
         )
 
-        // If outsourced to external company, boost their revenue, backlog & market demand!
+        // If outsourced to external company, boost their fundamentals & let AI investors trade organically!
         if (!yard.isGarOwned) {
             val contractor = s.companies[yard.ownerCompanyId]
             if (contractor != null) {
@@ -71,10 +71,11 @@ object FleetIndustryEngine {
                     cash = contractor.cash + contractPrice * 0.5,
                     quarterlyRevenue = contractor.quarterlyRevenue + contractPrice,
                     quarterlyNetIncome = contractor.quarterlyNetIncome + contractPrice * 0.22,
-                    contractBacklog = contractor.contractBacklog + contractPrice,
-                    currentPrice = contractor.currentPrice * (1.0 + (contractPrice / contractor.marketCap.coerceAtLeast(10_000_000.0)).coerceAtMost(0.06))
+                    contractBacklog = contractor.contractBacklog + contractPrice
                 )
                 s = s.copy(companies = s.companies + (contractor.id to updatedContractor))
+                val impact = (contractPrice / contractor.marketCap.coerceAtLeast(10_000_000.0)).coerceIn(0.03, 0.25)
+                s = InvestorAiEngine.reactToCompanyEvent(s, contractor.id, sentimentDelta = impact)
             }
         }
 
@@ -355,6 +356,15 @@ object FleetIndustryEngine {
                         headlineDe = "Stapellauf: ${instance.name} (${spec.name})",
                         detailDe = "Neues Schiff erfolgreich auf ${yard?.name ?: "Werft"} in Dienst gestellt."
                     )
+                    // Reclassify completed ship from WIP (1550) to Fleet Fixed Assets (1500)
+                    s = AccountingEngine.postSimple(
+                        s,
+                        debitAccount = AccountingEngine.ACC_FLEET_FIXED,
+                        creditAccount = AccountingEngine.ACC_WIP_SHIPBUILDING,
+                        amount = bo.totalContractPrice,
+                        descriptionDe = "Aktivierung fertiggestelltes Schiff: ${instance.name} (${spec.name})",
+                        categoryDe = "Schiffbau"
+                    )
                     s = s.copy(
                         nextIdCounter = nextC2,
                         ships = s.ships + (shipId to instance),
@@ -438,5 +448,59 @@ object FleetIndustryEngine {
         }
 
         return s
+    }
+
+    fun cancelBuildOrder(state: SimulationState, buildOrderId: String): SimulationState {
+        val bo = state.buildOrders.find { it.id == buildOrderId } ?: return state
+        val refund = bo.totalContractPrice * 0.70
+        val penalty = bo.totalContractPrice - refund
+        val (jeId, nextC) = state.nextId("je")
+        val entry = JournalEntry(
+            id = jeId,
+            dayIndex = state.date.totalDaysElapsed,
+            dateFormatted = state.date.formatGerman(),
+            descriptionDe = "Stornierung Bauauftrag ${bo.customShipName} (70% Rückerstattung)",
+            categoryDe = "Schiffbau",
+            lines = listOf(
+                JournalLine(AccountingEngine.ACC_CASH, debit = refund),
+                JournalLine(AccountingEngine.ACC_EXP_SHIPYARD, debit = penalty),
+                JournalLine(AccountingEngine.ACC_WIP_SHIPBUILDING, credit = bo.totalContractPrice)
+            )
+        )
+        return state.copy(
+            nextIdCounter = nextC,
+            gar = AccountingEngine.postJournalEntry(state.gar, entry),
+            buildOrders = state.buildOrders.filterNot { it.id == buildOrderId }
+        )
+    }
+
+    fun createFleet(state: SimulationState, name: String, commanderName: String, planetId: String): SimulationState {
+        if (name.isBlank() || state.planets[planetId] == null) return state
+        val (flId, nextC) = state.nextId("fleet")
+        val fleet = Fleet(
+            id = flId,
+            name = name.trim(),
+            factionId = FactionId.GAR,
+            commanderName = commanderName.ifBlank { "Flottenkommandant" },
+            locationPlanetId = planetId,
+            shipIds = emptyList(),
+            groundTroopRegiments = 4,
+            missionDe = "Bereitschaft"
+        )
+        return state.copy(nextIdCounter = nextC, fleets = state.fleets + (flId to fleet))
+    }
+
+    fun assignShipToFleet(state: SimulationState, shipId: String, targetFleetId: String): SimulationState {
+        val ship = state.ships[shipId] ?: return state
+        if (!ship.isPlayerControlled || ship.status == ShipStatus.DESTROYED || ship.status == ShipStatus.SCRAPPED) return state
+        val targetFleet = state.fleets[targetFleetId] ?: return state
+        val cleanedFleets = state.fleets.mapValues { (id, fl) ->
+            val without = fl.shipIds.filterNot { it == shipId }
+            if (id == targetFleetId) fl.copy(shipIds = without + shipId) else fl.copy(shipIds = without)
+        }
+        return state.copy(
+            ships = state.ships + (shipId to ship.copy(fleetId = targetFleetId, locationPlanetId = targetFleet.locationPlanetId)),
+            fleets = cleanedFleets
+        )
     }
 }
